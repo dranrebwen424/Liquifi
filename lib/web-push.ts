@@ -1,5 +1,6 @@
 import webpush from "web-push";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseAdmin } from "@/lib/supabase-admin";
 
 // VAPID details — module scope, per library-docs.md. Guarded: when the keys
 // are absent (fresh checkout before env setup) every send no-ops so nothing
@@ -77,14 +78,23 @@ export async function sendPushToUser(userId: string, payload: PushPayload) {
   }
   let subs: unknown = null;
   try {
-    const insforge = await createInsforgeServer();
-    // ponytail: RLS policy `user_id = auth.uid()` blocks cross-user reads, so a
-    // server action pushing to ANOTHER user's subscription gets 0 rows here. Use
-    // the SECURITY DEFINER rpc (get_user_push_subscriptions) to bypass user RLS.
-    const { data } = await insforge.database
-      .rpc("get_user_push_subscriptions", { target_user: userId });
-    subs = data;
-    if (!data?.length) {
+    if (process.env.LIQUIFI_DATA_BACKEND === "supabase" && process.env.SUPABASE_SECRET_KEY) {
+      const admin = createSupabaseAdmin();
+      const { data } = await admin
+        .from("push_subscriptions")
+        .select("endpoint, keys_json")
+        .eq("user_id", userId);
+      subs = data;
+    } else {
+      const insforge = await createInsforgeServer();
+      // ponytail: RLS policy `user_id = auth.uid()` blocks cross-user reads, so a
+      // server action pushing to ANOTHER user's subscription gets 0 rows here. Use
+      // the SECURITY DEFINER rpc (get_user_push_subscriptions) to bypass user RLS.
+      const { data } = await insforge.database
+        .rpc("get_user_push_subscriptions", { target_user: userId });
+      subs = data;
+    }
+    if (!subs || (subs as PushSubscriptionRow[]).length === 0) {
       return;
     }
     await Promise.allSettled(

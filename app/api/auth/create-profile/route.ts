@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseAdmin } from "@/lib/supabase-admin";
 import { createSupabaseServer } from "@/lib/supabase-server";
 import { notificationContent } from "@/lib/notifications";
 import { sendPushToUser } from "@/lib/web-push";
@@ -76,6 +77,41 @@ export async function POST(req: NextRequest) {
           { status: 500 },
         );
       }
+
+      try {
+        const admin = createSupabaseAdmin();
+        const name = [firstName, middleName, lastName].filter(Boolean).join(" ");
+        const recipientQuery =
+          role === "adviser"
+            ? admin.from("users").select("id").eq("role", "admin").eq("account_status", "active")
+            : admin
+                .from("users")
+                .select("id")
+                .eq("department_id", department.id)
+                .eq("role", "adviser")
+                .eq("account_status", "active")
+                .maybeSingle();
+        const { data: recipients } = await recipientQuery;
+        const ids = (Array.isArray(recipients) ? recipients : recipients ? [recipients] : [])
+          .map((recipient) => recipient.id)
+          .filter(Boolean);
+        if (ids.length > 0) {
+          const type = role === "adviser" ? "adviser_signup_pending" : "treasurer_signup_pending";
+          const payload = {
+            applicant_email: email,
+            applicant_name: name,
+            department_id: department.id,
+          };
+          await admin.from("notifications").insert(
+            ids.map((userId) => ({ user_id: userId, type, payload_json: payload })),
+          );
+          const content = notificationContent(type, payload);
+          await Promise.allSettled(ids.map((userId) => sendPushToUser(userId, content)));
+        }
+      } catch (notificationError) {
+        console.error("[auth/create-profile] supabase notification failed:", notificationError);
+      }
+
       return NextResponse.json({ success: true });
     }
 
