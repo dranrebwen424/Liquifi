@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseServer } from "@/lib/supabase-server";
 import { PASSWORD_CHANGE_COOKIE, PASSWORD_CHANGE_TOKEN_COOKIE } from "@/lib/password-change";
 import { clearRateLimit } from "@/lib/rate-limit";
 
@@ -14,9 +15,9 @@ export async function POST(req: NextRequest) {
       bodyToken || cookieStore.get(PASSWORD_CHANGE_TOKEN_COOKIE)?.value || "";
     const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
 
-    if (!newPassword || !token) {
+    if (!newPassword) {
       return NextResponse.json(
-        { success: false, error: "New password and reset token are required." },
+        { success: false, error: "New password is required." },
         { status: 400 },
       );
     }
@@ -24,6 +25,49 @@ export async function POST(req: NextRequest) {
     if (newPassword.length < 8) {
       return NextResponse.json(
         { success: false, error: "New password must be at least 8 characters." },
+        { status: 400 },
+      );
+    }
+
+    if (process.env.LIQUIFI_DATA_BACKEND === "supabase") {
+      const supabase = createSupabaseServer({
+        getAll: () => cookieStore.getAll(),
+        setAll: () => undefined,
+      });
+      const { data, error } = await supabase.auth.getUser();
+      if (error || !data.user) {
+        return NextResponse.json(
+          { success: false, error: "Verify your email code before changing the password." },
+          { status: 401 },
+        );
+      }
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) {
+        console.error("[auth/change-password] supabase update failed:", updateError.code);
+        return NextResponse.json(
+          { success: false, error: updateError.message || "Failed to reset password." },
+          { status: 400 },
+        );
+      }
+      if (email) clearRateLimit(`e:${String(email).trim().toLowerCase()}`);
+      const response = NextResponse.json({ success: true });
+      for (const name of [PASSWORD_CHANGE_COOKIE, PASSWORD_CHANGE_TOKEN_COOKIE]) {
+        if (cookieStore.get(name)?.value) {
+          response.cookies.set(name, "", {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "lax",
+            path: "/",
+            maxAge: 0,
+          });
+        }
+      }
+      return response;
+    }
+
+    if (!token) {
+      return NextResponse.json(
+        { success: false, error: "New password and reset token are required." },
         { status: 400 },
       );
     }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { supabaseEmailExists } from "@/lib/supabase-admin";
 import {
   SIGNUP_IP_LIMIT,
   checkRateLimit,
@@ -28,7 +29,7 @@ function formatWait(retryAfterSec: number): string {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { firstName, middleName, lastName, email, password } = body;
+    const { firstName, lastName, email, password } = body;
 
     if (!firstName || !lastName || !email || !password) {
       return NextResponse.json(
@@ -58,6 +59,19 @@ export async function POST(req: NextRequest) {
     if (ipKey) recordFailure(ipKey, SIGNUP_IP_LIMIT);
 
     const normalizedEmail = String(email).trim();
+    if (process.env.LIQUIFI_DATA_BACKEND === "supabase") {
+      const exists = await supabaseEmailExists(normalizedEmail).catch((error) => {
+        console.error("[auth/signup] supabase email check failed:", error);
+        return null;
+      });
+      if (exists === true) {
+        return NextResponse.json(
+          { success: false, error: EMAIL_EXISTS_MSG },
+          { status: 409 },
+        );
+      }
+      return NextResponse.json({ success: true, state: exists === false ? "none" : "unknown" });
+    }
     const insforge = await createInsforgeServer();
 
     // Classify before creating anything. If the SQL functions aren't deployed

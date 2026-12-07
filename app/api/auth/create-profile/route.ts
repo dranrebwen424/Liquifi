@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseServer } from "@/lib/supabase-server";
 import { notificationContent } from "@/lib/notifications";
 import { sendPushToUser } from "@/lib/web-push";
 
@@ -19,6 +20,63 @@ export async function POST(req: NextRequest) {
         { success: false, error: "Invalid role." },
         { status: 400 },
       );
+    }
+
+    if (process.env.LIQUIFI_DATA_BACKEND === "supabase") {
+      const supabase = createSupabaseServer({
+        getAll: () => req.cookies.getAll(),
+        setAll: () => undefined,
+      });
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError || !authData.user || authData.user.id !== userId) {
+        return NextResponse.json(
+          { success: false, error: "Verify your email before creating the profile." },
+          { status: 401 },
+        );
+      }
+      const { data: department, error: deptError } = await supabase
+        .from("departments")
+        .select("id")
+        .eq("code", departmentCode)
+        .eq("is_active", true)
+        .maybeSingle();
+      if (deptError || !department) {
+        return NextResponse.json(
+          { success: false, error: "Department not found." },
+          { status: 400 },
+        );
+      }
+      const profile = {
+        id: authData.user.id,
+        first_name: firstName,
+        middle_name: middleName || null,
+        last_name: lastName,
+        email: authData.user.email ?? email,
+        role,
+        department_id: department.id,
+        account_status: "pending_approval",
+        otp_verified_at: new Date().toISOString(),
+      };
+      const inserted = await supabase.from("users").insert(profile).select("id").maybeSingle();
+      if (inserted.error?.code === "23505") {
+        const updated = await supabase
+          .from("users")
+          .update({ otp_verified_at: profile.otp_verified_at })
+          .eq("id", profile.id);
+        if (updated.error) {
+          return NextResponse.json(
+            { success: false, error: "Failed to finalize account." },
+            { status: 500 },
+          );
+        }
+      } else if (inserted.error) {
+        console.error("[auth/create-profile] supabase insert failed:", inserted.error);
+        return NextResponse.json(
+          { success: false, error: "Failed to create profile." },
+          { status: 500 },
+        );
+      }
+      return NextResponse.json({ success: true });
     }
 
     const insforge = await createInsforgeServer();

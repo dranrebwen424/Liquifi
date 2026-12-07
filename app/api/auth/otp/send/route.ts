@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth-guard";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseServer } from "@/lib/supabase-server";
 import { PASSWORD_CHANGE_COOKIE } from "@/lib/password-change";
 
 export async function POST(req: NextRequest) {
@@ -34,7 +35,13 @@ export async function POST(req: NextRequest) {
       }
 
       const insforge = await createInsforgeServer();
-      const { error } = await insforge.auth.sendResetPasswordEmail({ email: user.email });
+      const { error } =
+        process.env.LIQUIFI_DATA_BACKEND === "supabase"
+          ? (await createSupabaseServer({
+              getAll: () => req.cookies.getAll(),
+              setAll: () => undefined,
+            })).auth.resetPasswordForEmail(user.email)
+          : await insforge.auth.sendResetPasswordEmail({ email: user.email });
       if (error) {
         console.error("[auth/otp/send] change resend failed:", error);
         return NextResponse.json(
@@ -56,7 +63,13 @@ export async function POST(req: NextRequest) {
     const insforge = await createInsforgeServer();
 
     if (intent === "signup") {
-      const { error } = await insforge.auth.resendVerificationEmail({ email });
+      const { error } =
+        process.env.LIQUIFI_DATA_BACKEND === "supabase"
+          ? (await createSupabaseServer({
+              getAll: () => req.cookies.getAll(),
+              setAll: () => undefined,
+            })).auth.resend({ type: "signup", email })
+          : await insforge.auth.resendVerificationEmail({ email });
       if (error) {
         console.error("[auth/otp/send] resendVerificationEmail failed:", error);
         return NextResponse.json(
@@ -65,7 +78,13 @@ export async function POST(req: NextRequest) {
         );
       }
     } else {
-      const { error } = await insforge.auth.sendResetPasswordEmail({ email });
+      const { error } =
+        process.env.LIQUIFI_DATA_BACKEND === "supabase"
+          ? (await createSupabaseServer({
+              getAll: () => req.cookies.getAll(),
+              setAll: () => undefined,
+            })).auth.resetPasswordForEmail(email)
+          : await insforge.auth.sendResetPasswordEmail({ email });
       if (error) {
         console.error("[auth/otp/send] sendResetPasswordEmail failed:", error);
         return NextResponse.json(

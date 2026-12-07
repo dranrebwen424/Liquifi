@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseServer } from "@/lib/supabase-server";
+import { supabaseEmailExists } from "@/lib/supabase-admin";
 import {
   SIGNUP_IP_LIMIT,
   checkRateLimit,
@@ -72,8 +74,46 @@ export async function POST(req: NextRequest) {
     }
     if (ipKey) recordFailure(ipKey, SIGNUP_IP_LIMIT);
 
-    const insforge = await createInsforgeServer();
     const normalizedEmail = String(email).trim();
+    if (process.env.LIQUIFI_DATA_BACKEND === "supabase") {
+      const exists = await supabaseEmailExists(normalizedEmail).catch((error) => {
+        console.error("[auth/signup/complete] supabase email check failed:", error);
+        return null;
+      });
+      if (exists === true) {
+        return NextResponse.json(
+          { success: false, error: EMAIL_EXISTS_MSG },
+          { status: 409 },
+        );
+      }
+      const supabase = createSupabaseServer({
+        getAll: () => req.cookies.getAll(),
+        setAll: () => undefined,
+      });
+      const { error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password: String(password),
+        options: {
+          data: {
+            first_name: firstName,
+            middle_name: middleName || null,
+            last_name: lastName,
+            role,
+            department_code: departmentCode,
+          },
+        },
+      });
+      if (error) {
+        console.error("[auth/signup/complete] supabase signup failed:", error.code);
+        return NextResponse.json(
+          { success: false, error: error.message || "Signup failed. Please try again." },
+          { status: error.status === 429 ? 429 : 400 },
+        );
+      }
+      if (ipKey) clearRateLimit(ipKey);
+      return NextResponse.json({ success: true });
+    }
+    const insforge = await createInsforgeServer();
 
     // Re-check duplicate before creating (guards the step-2 → step-3 race).
     let state: string | null = null;
@@ -132,11 +172,13 @@ export async function POST(req: NextRequest) {
     if (ipKey) clearRateLimit(ipKey);
 
     // Resolve department code to ID — auto-create if missing
-    let { data: dept, error: deptErr } = await insforge.database
+    const deptResult = await insforge.database
       .from("departments")
       .select("id")
       .eq("code", departmentCode)
       .maybeSingle();
+    let dept = deptResult.data;
+    const deptErr = deptResult.error;
 
     if (deptErr) {
       console.error("[auth/signup/complete] dept lookup failed:", deptErr);

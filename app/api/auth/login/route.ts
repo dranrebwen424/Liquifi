@@ -1,6 +1,8 @@
 import { createAuthActions, createServerClient, type CookieWriter } from "@insforge/sdk/ssr";
+import type { CookieMethodsServer } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
 import { REFRESH_COOKIE_MAX_AGE } from "@/lib/session";
+import { createSupabaseServer } from "@/lib/supabase-server";
 import {
   EMAIL_LIMIT,
   IP_LIMIT,
@@ -65,7 +67,116 @@ function handleFailedAttempt(emailKey: string, ipKey: string | null): NextRespon
   return failedAttemptResponse(remaining);
 }
 
+async function supabaseLogin(req: NextRequest): Promise<NextResponse> {
+  try {
+    const { email, password } = await req.json();
+    if (!email || !password) {
+      return NextResponse.json(
+        { success: false, error: "Email and password are required." },
+        { status: 400 },
+      );
+    }
+
+    const ip =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip")?.trim() ||
+      null;
+    const emailKey = `e:${String(email).toLowerCase()}`;
+    const ipKey = ip ? `ip:${ip}` : null;
+    const ipLock = ipKey ? checkRateLimit(ipKey) : null;
+    if (ipLock?.blocked) return lockedResponse("network", ipLock.retryAfterSec);
+    const emailLock = checkRateLimit(emailKey);
+    if (emailLock.blocked) {
+      return lockedResponse("account", emailLock.retryAfterSec, emailLock.softLocked);
+    }
+
+    const pending = new Map<
+      string,
+      Parameters<NonNullable<CookieMethodsServer["setAll"]>>[0][number]
+    >();
+    const supabase = createSupabaseServer({
+      getAll: () => req.cookies.getAll(),
+      setAll: (updates) => {
+        for (const cookie of updates) pending.set(cookie.name, cookie);
+      },
+    });
+
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error || !data.user) {
+      if (error?.status === 429) return lockedResponse("network", 60);
+      if (error?.code !== "invalid_credentials") {
+        console.error("[auth/login] supabase sign-in failed:", error?.code);
+        return NextResponse.json(
+          { success: false, error: "Something went wrong. Please try again." },
+          { status: 503 },
+        );
+      }
+      return handleFailedAttempt(emailKey, ipKey);
+    }
+
+    clearRateLimit(emailKey);
+
+    const { data: profile, error: profileError } = await supabase
+      .from("users")
+      .select("role, account_status")
+      .eq("id", data.user.id)
+      .maybeSingle();
+
+    if (profileError || !profile) {
+      return NextResponse.json(
+        { success: false, error: "Account not found. Please sign up first." },
+        { status: 404 },
+      );
+    }
+    if (profile.account_status === "rejected") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "This account has been rejected. Please sign up again with a different email.",
+        },
+        { status: 403 },
+      );
+    }
+    if (profile.account_status !== "active") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Your account is still pending approval. Please wait for an admin to approve your account.",
+        },
+        { status: 403 },
+      );
+    }
+    const redirectTo = ROLE_REDIRECTS[profile.role];
+    if (!redirectTo) {
+      return NextResponse.json(
+        { success: false, error: "Unknown role. Contact an administrator." },
+        { status: 403 },
+      );
+    }
+
+    const response = NextResponse.json({ success: true, redirectTo });
+    response.cookies.set("user_role", profile.role, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+    });
+    for (const { name, value, options } of pending.values()) {
+      response.cookies.set(name, value, options);
+    }
+    return response;
+  } catch (error) {
+    console.error("[auth/login] supabase", error);
+    return NextResponse.json(
+      { success: false, error: "Something went wrong. Please try again." },
+      { status: 500 },
+    );
+  }
+}
+
 export async function POST(req: NextRequest) {
+  if (process.env.LIQUIFI_DATA_BACKEND === "supabase") return supabaseLogin(req);
   try {
     const body = await req.json();
     const { email, password } = body;
@@ -103,7 +214,7 @@ export async function POST(req: NextRequest) {
       value: string;
     }> = [];
 
-    let pendingCookieOpts = new Map<string, Record<string, unknown>>();
+    const pendingCookieOpts = new Map<string, Record<string, unknown>>();
 
     // 1. Sign in via createAuthActions which wraps auth with cookie persistence.
     const authActions = createAuthActions({

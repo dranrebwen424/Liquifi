@@ -5,17 +5,12 @@ import { useRouter } from "next/navigation";
 import { insforge } from "@/lib/insforge-client";
 
 /**
- * Live cross-device refresh for the event dashboard. Subscribes to the
- * event's realtime channel (fed by DB triggers on `entries`/`reports`) and
- * calls router.refresh() when something changed — so a receipt logged or a
- * report approved on ANOTHER device appears here within ~1s instead of
- * waiting out the staleTimes window. Renders nothing.
+ * Live cross-device refresh for the event dashboard.
  *
- * ponytail: global 2s throttle — a burst of N mutations triggers 1 refresh.
- * Channel payload is empty on purpose: channels are readable by the anon key,
- * so we never broadcast entry/report data, only "something changed".
- * Refresh is just a re-fetch of the RSC payload — all data still comes from
- * the authenticated server query with RLS.
+ * Supabase rollout: polling is deliberate until private Broadcast is wired.
+ * Postgres Changes would need publication and RLS verification; polling uses
+ * the existing authenticated RSC queries, so it cannot widen row visibility.
+ * InsForge keeps its event channel until the Supabase cutover.
  */
 export function EventLiveRefresh({ eventId }: { eventId: string }) {
   const router = useRouter();
@@ -24,29 +19,38 @@ export function EventLiveRefresh({ eventId }: { eventId: string }) {
   const silentFired = useRef(false);
 
   useEffect(() => {
-    let subscribed = false;
     let disposed = false;
 
     const refresh = () => {
+      if (disposed || document.visibilityState !== "visible") return;
       const now = Date.now();
       if (now - lastRefresh.current < 2000) return;
       lastRefresh.current = now;
       router.refresh();
     };
 
-    // One silent refresh shortly after mount: if this page was served from
-    // the ~5min prefetch snapshot it may be stale, so re-fetch the RSC once
-    // in place (no skeleton, client state + scroll preserved) and let
-    // realtime stay authoritative afterwards. Fires once — the ref guard plus
-    // router.refresh() not remounting this component prevents a loop. The 2s
-    // throttle merges it with any near-simultaneous realtime refresh.
     if (!silentFired.current) {
       silentFired.current = true;
       silentTimer.current = setTimeout(refresh, 500);
     }
 
-    insforge.realtime.on("changed", refresh);
+    if (process.env.NEXT_PUBLIC_DATA_BACKEND === "supabase") {
+      // ponytail: 5s polling, replace with private Broadcast if latency matters.
+      const interval = setInterval(refresh, 5000);
+      const onVisible = () => {
+        if (document.visibilityState === "visible") refresh();
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      return () => {
+        disposed = true;
+        if (silentTimer.current) clearTimeout(silentTimer.current);
+        clearInterval(interval);
+        document.removeEventListener("visibilitychange", onVisible);
+      };
+    }
 
+    let subscribed = false;
+    insforge.realtime.on("changed", refresh);
     insforge.realtime
       .connect()
       .then(async () => {

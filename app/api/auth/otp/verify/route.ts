@@ -1,6 +1,8 @@
 import { cookies } from "next/headers";
+import type { CookieMethodsServer } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseServer } from "@/lib/supabase-server";
 import { getCurrentUser } from "@/lib/auth-guard";
 import { PASSWORD_CHANGE_COOKIE, PASSWORD_CHANGE_TOKEN_COOKIE, PASSWORD_CHANGE_TTL_SECONDS } from "@/lib/password-change";
 import { REFRESH_COOKIE_MAX_AGE } from "@/lib/session";
@@ -45,6 +47,56 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: "Email and code are required." },
         { status: 400 },
+      );
+    }
+
+    if (process.env.LIQUIFI_DATA_BACKEND === "supabase") {
+      const pending = new Map<
+        string,
+        Parameters<NonNullable<CookieMethodsServer["setAll"]>>[0][number]
+      >();
+      const supabase = createSupabaseServer({
+        getAll: () => req.cookies.getAll(),
+        setAll: (updates) => {
+          for (const cookie of updates) pending.set(cookie.name, cookie);
+        },
+      });
+      const respond = (body: object) => {
+        const response = NextResponse.json(body);
+        for (const { name, value, options } of pending.values()) {
+          response.cookies.set(name, value, options);
+        }
+        return response;
+      };
+
+      if (intent === "signup") {
+        const { data, error } = await supabase.auth.verifyOtp({
+          email: targetEmail,
+          token: code,
+          type: "signup",
+        });
+        if (error || !data.user) {
+          return NextResponse.json(
+            { success: false, error: "Invalid code. Please check and try again." },
+            { status: 400 },
+          );
+        }
+        return respond({ success: true, userId: data.user.id });
+      }
+
+      const { error } = await supabase.auth.verifyOtp({
+        email: targetEmail,
+        token: code,
+        type: "recovery",
+      });
+      if (error) {
+        return NextResponse.json(
+          { success: false, error: "Invalid code. Please request a new code." },
+          { status: 400 },
+        );
+      }
+      return respond(
+        intent === "change" ? { success: true } : { success: true, token: "supabase-session" },
       );
     }
 
