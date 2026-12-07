@@ -2,9 +2,21 @@
 
 import { revalidatePath } from "next/cache";
 import { createInsforgeServer } from "@/lib/insforge-server";
+import { createSupabaseAdmin } from "@/lib/supabase-admin";
 import { requireRole } from "@/lib/auth-guard";
 import { sendWelcomeEmail, sendRejectionEmail } from "@/lib/email";
 import { createNotification } from "@/lib/notifications";
+
+async function purgeRejectedUser(userId: string) {
+  const insforge = await createInsforgeServer();
+  if (process.env.LIQUIFI_DATA_BACKEND !== "supabase") {
+    return insforge.database.rpc("purge_rejected_user", { p_id: userId });
+  }
+  const admin = createSupabaseAdmin();
+  await admin.from("notifications").delete().eq("user_id", userId);
+  await admin.from("push_subscriptions").delete().eq("user_id", userId);
+  return admin.auth.admin.deleteUser(userId);
+}
 
 // ─── Approve Adviser Signup ──────────────────────────────────────────
 
@@ -138,9 +150,7 @@ export async function rejectAdviserSignup(userId: string) {
     // push subs) so their email is freed for a fresh signup. Deleting auth.users
     // cascades to public.users + auth.user_providers; notifications + push subs
     // (NO ACTION FKs) are removed inside the SECURITY DEFINER function.
-    const { error: purgeErr } = await insforge.database.rpc("purge_rejected_user", {
-      p_id: userId,
-    });
+    const { error: purgeErr } = await purgeRejectedUser(userId);
 
     if (purgeErr) {
       console.error("[actions/approvals] reject purge failed:", purgeErr);
@@ -213,15 +223,17 @@ export async function approveTreasurerSignup(userId: string) {
       return { success: false as const, error: "This applicant does not belong to your department." };
     }
 
-    // Attempt to update via SECURITY DEFINER RPC (bypasses RLS — advisers
-    // only have own-row update permission on the users table)
+    // Adviser RLS policy permits status changes for treasurers in this
+    // department; the profile guard blocks role/department escalation.
     const now = new Date().toISOString();
-    const { error: updateErr } = await insforge.database.rpc("update_user_account_status", {
-      p_id: userId,
-      p_account_status: "active",
-      p_approved_by: actor.id,
-      p_approved_at: now,
-    });
+    const { error: updateErr } = await insforge.database
+      .from("users")
+      .update({
+        account_status: "active",
+        approved_by: actor.id,
+        approved_at: now,
+      })
+      .eq("id", userId);
 
     if (updateErr) {
       // RPC returns a Postgres error if the unique constraint is violated
@@ -316,9 +328,7 @@ export async function rejectTreasurerSignup(userId: string) {
 
     // Reject = purge the applicant entirely (profile, auth user, notifications,
     // push subs) so their email is freed for a fresh signup.
-    const { error: purgeErr } = await insforge.database.rpc("purge_rejected_user", {
-      p_id: userId,
-    });
+    const { error: purgeErr } = await purgeRejectedUser(userId);
 
     if (purgeErr) {
       console.error("[actions/approvals] rejectTreasurer purge failed:", purgeErr);
