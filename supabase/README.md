@@ -44,7 +44,18 @@ Transactional fixtures verified same-department writes, cross-department denial,
 
 The recovered dump was imported into the hosted project in dependency order: auth users and identities, departments, profiles, events, entries, reports, signatories, comments, counters, budget proofs, notifications, push subscriptions, audit logs.
 
-Verified counts: 18 auth users, 9 profiles, 6 departments, 14 events, 101 entries, 39 reports, 566 audit rows, 125 notifications. A deliberately wrong password returns `invalid_credentials`, proving the imported auth rows are readable by GoTrue. Existing bcrypt hashes were preserved; a real successful login still needs an owner test. Storage object bytes and storage metadata are still not imported.
+Verified counts: 18 auth users, 9 profiles, 6 departments, 14 events, 101 entries, 39 reports, 566 audit rows, 125 notifications. A deliberately wrong password returns `invalid_credentials`, proving the imported auth rows are readable by GoTrue. Existing bcrypt hashes were preserved; a real successful login was confirmed on production.
+
+The 140 historical storage files were recovered from the InsForge platform storage export and uploaded to the matching Supabase buckets and keys:
+
+```
+receipts        96 files  31,371,671 bytes
+signed-reports  41 files   1,718,714 bytes
+budget-proofs    1 file       80,753 bytes
+avatars          2 files     804,321 bytes
+```
+
+Supabase `storage.objects` counts match, and the production receipt-image proxy returned `200 image/jpeg` for an imported entry.
 
 ## Stage 7: signup, OTP, and password recovery port
 
