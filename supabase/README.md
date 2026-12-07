@@ -65,6 +65,21 @@ Hosted setup still required:
 
 Code compiles and builds; live OTP/email verification remains pending.
 
+## Stage 8: production cutover and email
+
+Production and preview now point at hosted Supabase. Production InsForge URL/anon/project env vars were removed. `SUPABASE_SECRET_KEY` was added from the project's service-role key.
+
+Supabase Auth SMTP is configured with the existing Liquifi Gmail sender. Confirmation and recovery templates show `{{ .Token }}` as a six-digit code; OTP length is 6 and expiry is 10 minutes.
+
+Verified on production:
+
+- Existing-user password login
+- Signup creation, generated six-digit OTP verification, session cookie, pending profile creation
+- Admin approval then login
+- Recovery OTP, password update, and login with the new password
+- Storage upload, same-department read, admin read, anonymous denial
+- SMTP transport verification and a real test email
+
 ## Remaining rollout
 
 1. Verify the password-session preview against actual Supabase Auth. Then port the browser client, `proxy.ts`, guards, and remaining auth routes. Rehearse OTP with synthetic accounts and configured SMTP. Preserve account IDs and bcrypt hashes only if a supported import and login test pass; otherwise plan a password reset while preserving IDs or remapping all foreign keys.
