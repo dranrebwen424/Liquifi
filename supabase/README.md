@@ -97,7 +97,9 @@ Verified on production:
 
 Remaining: broader mutation regression for event creation, entries, report generation/approval, archiving, and push delivery.
 
-Production write-flow smoke passed on a disposable QA department: create event with verified budget proof, submit a manual expense, adviser batch approve, generate a PDF report, and cancel the pending report to unlock the event. QA data and storage objects were removed afterward. Approval/archiving were not exercised to avoid creating a Polygon transaction.
+Production write-flow smoke passed on a disposable QA department: create event with verified budget proof, submit a manual expense, adviser batch approve, generate a PDF report, approve the report, and archive it with a synthetic signed page. Report approval returned `success`, but `polygon_tx_hash` was `null`: the production function logged `POLYGON_RPC_URL / POLYGON_PRIVATE_KEY missing — skipping anchor`. The archive verifier passed and the event became `archived`. QA data and storage objects were removed afterward.
+
+Remaining: provide valid Polygon RPC/key env and verify one anchored approval. Push delivery to a real subscribed browser is also still manual.
 
 ## Remaining rollout
 
