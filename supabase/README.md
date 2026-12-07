@@ -91,6 +91,12 @@ Verified on production:
 - Storage upload, same-department read, admin read, anonymous denial
 - SMTP transport verification and a real test email
 
+## Stage 9: signup notifications and role-page smoke
+
+`create-profile` now inserts approver notification rows through the server-only Supabase admin client and sends push using the same client for cross-user subscription reads. Production smoke checks passed for admin departments/approvals/profile, treasurer home/events/event detail/reports/notifications/profile, and adviser home/approvals/reports/notifications/profile.
+
+Remaining: broader mutation regression for event creation, entries, report generation/approval, archiving, and push delivery.
+
 ## Remaining rollout
 
 1. Verify the password-session preview against actual Supabase Auth. Then port the browser client, `proxy.ts`, guards, and remaining auth routes. Rehearse OTP with synthetic accounts and configured SMTP. Preserve account IDs and bcrypt hashes only if a supported import and login test pass; otherwise plan a password reset while preserving IDs or remapping all foreign keys.
