@@ -97,6 +97,8 @@ Verified on production:
 
 Remaining: broader mutation regression for event creation, entries, report generation/approval, archiving, and push delivery.
 
+Production write-flow smoke passed on a disposable QA department: create event with verified budget proof, submit a manual expense, adviser batch approve, generate a PDF report, and cancel the pending report to unlock the event. QA data and storage objects were removed afterward. Approval/archiving were not exercised to avoid creating a Polygon transaction.
+
 ## Remaining rollout
 
 1. Verify the password-session preview against actual Supabase Auth. Then port the browser client, `proxy.ts`, guards, and remaining auth routes. Rehearse OTP with synthetic accounts and configured SMTP. Preserve account IDs and bcrypt hashes only if a supported import and login test pass; otherwise plan a password reset while preserving IDs or remapping all foreign keys.
