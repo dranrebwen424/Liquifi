@@ -105,7 +105,7 @@ Sidebar (web) / Bottom nav (mobile) — icons, minimal:
 - User verifies the code at `/otp?purpose=reset` → routed to `/change-password`.
 - At `/change-password`, the user sets a **new password** and **confirms** it (both required, must match).
 - On success → `/login`.
-- Part of Phase 1: UI screens built first with mock submit handlers (no InsForge calls), real OTP-send / verify / password-update wired in Phase 1 / `03`.
+- Part of Phase 1: UI screens built first with mock submit handlers (no backend calls), real OTP-send / verify / password-update wired in Phase 1 / `03`.
 
 ### Password Change (Signed In Profile)
 

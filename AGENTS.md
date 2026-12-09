@@ -12,6 +12,27 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 <!-- END:nextjs-agent-rules -->
 
+## CRITICAL: Backend is Supabase, not InsForge (2026-12-07)
+
+Production runs on hosted **Supabase**. The InsForge sections below are retained
+for historical context only; do not add new InsForge calls or follow their SDK
+instructions.
+
+- Server data access is Supabase-backed. `lib/insforge-server.ts` is a
+  compatibility shim selected by `LIQUIFI_DATA_BACKEND=supabase`; new code
+  should use `lib/supabase-server.ts` / `lib/supabase-admin.ts`.
+- Env: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`,
+  server-only `SUPABASE_SECRET_KEY`, `LIQUIFI_DATA_BACKEND`,
+  `NEXT_PUBLIC_DATA_BACKEND`.
+- Auth: Supabase Auth + custom SMTP; OTP is 6 digits / 10 minutes. Auth user IDs
+  and profile rows were imported from the recovery dump.
+- RLS, guards, and profile privilege rules live in `supabase/migrations/`.
+  `public.users` profile inserts/updates are guarded by triggers.
+- Storage uses Supabase buckets; all 140 historical files were restored.
+- Event refresh is authenticated polling, not InsForge realtime.
+- Read `context/architecture.md` and `context/library-docs.md` for the current
+  patterns. Do not target the unrelated `pinyagrade` Supabase project.
+
 ## Read Before Anything Else
 
 Read in this exact order before any implementation:
@@ -61,7 +82,10 @@ Read in this exact order before any implementation:
 
 ---
 
-# InsForge Backend
+# InsForge Backend (RETIRED — historical reference)
+
+> Superseded by the Supabase backend. Do not follow the InsForge SDK instructions
+> below for new work; see the migration block at the top and `context/architecture.md`.
 
 This project uses **[InsForge](https://insforge.dev)** — an all-in-one, open-source Postgres-based backend (BaaS) providing database, authentication, file storage, realtime pub/sub, serverless functions, AI model gateway (OpenRouter), and payments.
 
@@ -480,8 +504,11 @@ const poppins = Poppins({ subsets: ["latin"], weight: ["400", "500", "600", "700
 
 | Variable | Used In |
 |---|---|
-| `NEXT_PUBLIC_INSFORGE_URL` | `lib/insforge-client.ts`, `lib/insforge-server.ts` |
-| `NEXT_PUBLIC_INSFORGE_ANON_KEY` | `lib/insforge-client.ts`, `lib/insforge-server.ts` |
+| `NEXT_PUBLIC_SUPABASE_URL` | `lib/supabase-server.ts`, browser clients |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | `lib/supabase-server.ts`, browser clients |
+| `SUPABASE_SECRET_KEY` | `lib/supabase-admin.ts` — server only |
+| `LIQUIFI_DATA_BACKEND` | server backend selector (`supabase`) |
+| `NEXT_PUBLIC_DATA_BACKEND` | client event-refresh/polling selector |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | `lib/gemini.ts` (receipt parsing + document verification) |
 | `WEB_PUSH_PUBLIC_KEY` | `lib/web-push.ts`, client subscription |
 | `WEB_PUSH_PRIVATE_KEY` | `lib/web-push.ts` |

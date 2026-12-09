@@ -56,7 +56,7 @@ The AI agent on this project operates as a senior engineer. This means:
 
 - Folders: kebab-case — `find-jobs`, `event-details` (n/a here — use `events`, `entries`, `reports`)
 - Component files: PascalCase — `EntryList.tsx`, `SignatorySetup.tsx`
-- Utility files: camelCase — `insforge-server.ts`, `web-push.ts`
+- Utility files: camelCase — `supabase-server.ts`, `web-push.ts`
 - Type files: camelCase — `index.ts`
 - API route files: always `route.ts`
 - Server Action files: camelCase — `events.ts`, `entries.ts`, `reports.ts`
@@ -197,20 +197,37 @@ export async function parseReceipt(
 
 ---
 
-## InsForge Client Usage
+## Supabase Client Usage
 
 ```typescript
-// Browser context — Client Components only
-import { insforge } from "@/lib/insforge-client";
-
 // Server context — Server Components, Route Handlers, Server Actions, Agent
-import { createInsforgeServer } from "@/lib/insforge-server";
-const insforge = await createInsforgeServer();
+import { createSupabaseServer } from "@/lib/supabase-server";
+import { cookies } from "next/headers";
+
+const cookieStore = await cookies();
+const supabase = createSupabaseServer({
+  getAll: () => cookieStore.getAll(),
+  setAll: (updates) => {
+    for (const { name, value, options } of updates) {
+      cookieStore.set(name, value, options);
+    }
+  },
+});
+
+// Server-only service-role operations
+import { createSupabaseAdmin } from "@/lib/supabase-admin";
+const admin = createSupabaseAdmin();
 ```
+
+Existing call sites still use `createInsforgeServer()`:
+`lib/insforge-server.ts` returns the Supabase compatibility shape when
+`LIQUIFI_DATA_BACKEND=supabase`, otherwise the retired InsForge client. Do not
+extend the browser `insforge` client; new browser auth work uses
+`@supabase/ssr`.
 
 - Never use the browser client in server context
 - Never use the server client in browser context
-- Always await `createInsforgeServer()` — it reads cookies asynchronously
+- Never expose `SUPABASE_SECRET_KEY` to the browser
 - Always scope every query to the current user's `department_id` (admin is unrestricted) — never query without this filter
 - Never write a query that bypasses RLS assumptions — RLS is belt-and-suspenders, not a substitute for explicit filtering in application code
 
@@ -271,8 +288,11 @@ All environment variables defined in `.env.local` for development. Never hardcod
 
 | Variable                          | Used In                |
 | ------------------------------------ | ------------------------ |
-| `NEXT_PUBLIC_INSFORGE_URL`           | `lib/insforge-client.ts` |
-| `NEXT_PUBLIC_INSFORGE_ANON_KEY`      | `lib/insforge-client.ts` |
+| `NEXT_PUBLIC_SUPABASE_URL`          | `lib/supabase-server.ts`, browser clients |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | `lib/supabase-server.ts`, browser clients |
+| `SUPABASE_SECRET_KEY`               | `lib/supabase-admin.ts` — server only |
+| `LIQUIFI_DATA_BACKEND`              | server backend selector (`supabase`) |
+| `NEXT_PUBLIC_DATA_BACKEND`          | client event-refresh/polling selector |
 | `GOOGLE_GENERATIVE_AI_API_KEY`         | `lib/gemini.ts` (receipt parsing + document verification) |
 | `WEB_PUSH_PUBLIC_KEY`                  | `lib/web-push.ts`, client subscription |
 | `WEB_PUSH_PRIVATE_KEY`                 | `lib/web-push.ts`        |
@@ -291,7 +311,7 @@ Always use the `@/` alias — never use relative imports that go up more than on
 ```typescript
 // Correct
 import { Button } from "@/components/ui/button";
-import { insforge } from "@/lib/insforge-client";
+import { createSupabaseServer } from "@/lib/supabase-server";
 import { requireRole } from "@/lib/auth-guard";
 
 // Never
@@ -434,7 +454,9 @@ Approved dependencies for this project:
 
 | Dependency | Purpose | Notes |
 |---|---|---|
-| `@insforge/sdk` | InsForge client (auth, DB, storage, realtime) | SSR subpath `@insforge/sdk/ssr`, middleware at `@insforge/sdk/ssr/middleware`. There is **no** `@insforge/ssr` package, and the query builder is `insforge.database.from(...)` — never `insforge.from(...)` |
+| `@supabase/supabase-js` | Supabase client (auth, DB, storage) | Server and browser data access |
+| `@supabase/ssr` | Cookie-based Supabase auth for Next.js | Server client, proxy session refresh |
+| `@insforge/sdk` | Retired InsForge client — legacy compatibility only | No new code should import it; `LIQUIFI_DATA_BACKEND=supabase` routes through the shim |
 | none (plain fetch) | Gemini receipt OCR | Direct via `lib/gemini.ts`, free tier — no SDK |
 | `web-push` | Web Push notification sending | Server-side only |
 | `nodemailer` | Transactional email (welcome mail, OTP-adjacent notices) | `lib/email.ts`, server-side only |

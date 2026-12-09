@@ -5,7 +5,7 @@
 | Layer                        | Tool                                       | Purpose                                              |
 | ----------------------------- | ------------------------------------------- | ----------------------------------------------------- |
 | Framework                    | Next.js (latest, App Router)               | Full stack framework                                 |
-| Auth + DB + Storage + Realtime + OTP | InsForge                             | Entire backend                                       |
+| Auth + DB + Storage + OTP | Supabase (hosted, Singapore) | Entire backend; realtime replaced by polling |
 | Push notifications           | Web Push API + `web-push` + Service Worker  | Adviser/treasurer alerts                             |
 | AI                           | Google Gemini (receipt parsing + document verification) | Receipt OCR/parsing, signed-document completeness check |
 | PDF generation               | @react-pdf/renderer                         | Financial Report PDF rendering                       |
@@ -120,7 +120,9 @@
 │   ├── landing/ notifications/ profile/
 │   └── (no nested ui/ — all primitives live in components/ui/)
 ├── lib/
-│   ├── insforge-client.ts / insforge-server.ts    → The two clients
+│   ├── supabase-client.ts / supabase-server.ts / supabase-compat.ts / supabase-admin.ts
+│   │                                                → Supabase clients + temporary InsForge shim
+│   ├── insforge-client.ts / insforge-server.ts      → legacy path + compatibility selector
 │   ├── auth-guard.ts / layout-guard.ts            → requireRole / requireLayoutRole — the security boundary
 │   ├── gemini.ts / web-push.ts / push-client.ts / email.ts / storage.ts / session.ts
 │   ├── queries/{events,reports,budget-proofs}.ts  → React-cached department-scoped reads
@@ -161,7 +163,7 @@ Server Action in actions/
         ↓
 lib/auth-guard.ts — role × department × state check
         ↓
-InsForge DB write
+Supabase DB write
         ↓
 revalidatePath
 ```
@@ -225,7 +227,7 @@ All pass → signed_document_urls saved → Event.status = archived (terminal)
 ```
 User enters email at /forgot-password
         ↓
-app/api/auth/otp/send (intent = "reset") → InsForge sends reset OTP to email
+app/api/auth/otp/send (intent = "reset") → Supabase Auth sends reset OTP to email
         ↓
 User enters 6-digit code at /otp?purpose=reset
         ↓
@@ -235,10 +237,10 @@ On success → /change-password
         ↓
 User sets new password + confirm → app/api/auth/change-password
         ↓
-InsForge updates the password → /login
+Supabase Auth updates the password → /login
 ```
 
-- OTP rules identical to signup: 10 min expiry, resend after 60s (max 5/hour), 5 wrong attempts locks and forces resend.
+- OTP is six digits with a 10-minute expiry. Supabase Auth enforces its own send/verify rate limits; the old InsForge-specific 5-attempt lock is not reimplemented.
 - The `/otp` screen is shared between signup verification and password reset — distinguished by `intent` / `purpose`.
 - UI screens are mock-first in Phase 1 (`01`); real OTP-send / verify / password-update wiring lands in Phase 1 (`03`).
 
@@ -252,7 +254,7 @@ Collect current + new + confirm in client memory
 POST /api/auth/change-password/verify
   session guard + current-password check + rate limit
         ↓
-InsForge sends a reset OTP to the signed-in user's email
+Supabase Auth sends a reset OTP to the signed-in user's email
         ↓
 /profile/change-password/otp
         ↓
@@ -268,7 +270,7 @@ POST /api/auth/change-password with in-memory new password + cookie token
 Return to role home immediately or automatically after 10 seconds
 ```
 
-- This flow is separate from `/forgot-password`; both use InsForge's token-based reset mutation, but the profile flow first requires an active session and the current password.
+- This flow is separate from `/forgot-password`; both use Supabase Auth's recovery OTP and updateUser, but the profile flow first requires an active session and the current password.
 - A client provider in `app/profile/change-password/layout.tsx` keeps the new password in React memory across the page navigation, then clears it. It is never written to cookies, the URL, or browser storage.
 - A short-lived httpOnly marker cookie gates OTP send and verify. The one-time reset token is held in a separate short-lived httpOnly cookie.
 - A hard refresh on the OTP page loses the in-memory new password and restarts the flow at step one.
@@ -276,7 +278,14 @@ Return to role home immediately or automatically after 10 seconds
 
 ---
 
-## InsForge Database Schema
+## Supabase Database Schema
+
+Schema migrations live in `supabase/migrations/`. RLS uses the private helpers
+`liquifi_private.current_role()`, `current_department()`, and
+`can_read_event(...)`; `public.users` also has insert/update guard triggers that
+block self-promotion and department/status tampering. The hosted project was
+seeded from the recovered InsForge dump; application IDs and relationships were
+preserved.
 
 ### `departments`
 
@@ -474,7 +483,13 @@ its blobs are rolled back. Increases are gated on `is_locked = false`.
 
 ---
 
-## InsForge Storage
+## Supabase Storage
+
+Four private/public buckets are provisioned by `supabase/migrations`: `receipts`,
+`budget-proofs`, and `signed-reports` private; `avatars` public. All 140
+historical objects recovered from the InsForge export were uploaded with their
+original bucket/key paths. Private reads still use the existing session-authed
+proxy routes; `image_url`/`pdf_url` store storage keys, never browser URLs.
 
 Keyed by ID, not name, so paths stay stable across department/event renames:
 
@@ -488,7 +503,7 @@ storage/
 
 Avatar uploads use a fresh versioned key, then delete the previous blob after the `users.avatar_key` update succeeds. The public avatar bucket is intentionally non-sensitive; every mutation is still session-scoped to the current user.
 
-`getAvatarUrl(key, insforge)` is a pure, synchronous wrapper over `storage.from("avatars").getPublicUrl(key)` — no network call, no auth. Server components reuse their own `createInsforgeServer()` client to resolve public avatar URLs for read surfaces (own Profile, admin department Users tab, role user lists, admin member profile, admin top bars); a `null` key yields `null` and each surface falls back to initials.
+`getAvatarUrl(key, client)` is a pure, synchronous wrapper over `storage.from("avatars").getPublicUrl(key)` — no network call, no auth. Server components reuse their own server client (the Supabase compatibility shim during migration) to resolve public avatar URLs for read surfaces (own Profile, admin department Users tab, role user lists, admin member profile, admin top bars); a `null` key yields `null` and each surface falls back to initials.
 
 `AuthUser.avatarKey` (from `getCurrentUser`) carries the signed-in user's own avatar key to route-group layouts, so chrome can render it without a second query. `AvatarUploader` is the only interactive avatar control and is mounted solely on the caller's own Profile; every other avatar surface is a read-only image.
 
@@ -496,62 +511,82 @@ Avatar uploads use a fresh versioned key, then delete the previous blob after th
 
 ## Authentication & Authorization
 
-- Provider: InsForge Auth (email + OTP)
+- Provider: Supabase Auth (email + OTP)
 - Every mutating action is governed by three server-side checks, never trusted from the client:
   1. Actor's **role**
   2. Actor's `department_id` match against the target resource
   3. Target resource's **current state** (`Event.is_locked`, `Event.budget_locked`, `Entry.status`, `Report.status`, per the state machines in `project-overview.md` — Core User Flow: Event & Budget, Logging Expenses, Voiding Entries, Report Generation & Signing, Archiving an Event)
-- A route × role × precondition matrix (maintained in `build-plan.md`) drives both the InsForge RLS policies below and the `lib/auth-guard.ts` middleware layer — build this matrix before implementing routes.
+- A route × role × precondition matrix (maintained in `build-plan.md`) drives both the Supabase RLS policies below and the `lib/auth-guard.ts` middleware layer — build this matrix before implementing routes.
 - Sidebar/bottom-nav visibility is cosmetic only, never the security boundary.
 
-### RLS / Realtime Scoping
+### RLS / Refresh Scoping
 
 - Every table carrying `department_id` gets a row-level policy: adviser and treasurer restricted to `department_id = current_user.department_id`; admin unrestricted. `entry_comments` is the exception — it has no such column, so its policy has to reach the department through the `report` relation.
 - Admin-only tables (`departments`, cross-department `audit_logs` reads) use a role check instead.
-- Realtime channels are scoped per department (e.g. `entries:department_id=X`) — belt-and-suspenders on top of RLS, not a replacement for it.
+- Event dashboards currently refresh by authenticated polling from `EventLiveRefresh`; private Broadcast is optional future work. RLS remains the row-visibility boundary.
 
 ---
 
-## InsForge Client Pattern
+## Supabase Client Pattern
 
-Two separate InsForge instances — never mix them:
+Production uses **Supabase** for Auth, Postgres, Storage, and file access. The
+InsForge-shaped helper names remain temporarily so existing call sites did not
+need a mechanical rewrite.
+
+### Canonical clients
 
 ```typescript
-// lib/insforge-client.ts
-// Browser-side — used in client components for auth state
-import { createClient } from "@insforge/sdk";
-export const insforge = createClient({
-  baseUrl: process.env.NEXT_PUBLIC_INSFORGE_URL!,
-  anonKey: process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY!,
-});
-
-// lib/insforge-server.ts
-// Server-side — used in API routes, Server Actions, agent code
-import { createServerClient } from "@insforge/sdk/ssr";
+// lib/supabase-server.ts — Server Components, Route Handlers, Server Actions
+import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
-export const createInsforgeServer = async () => {
-  const cookieStore = await cookies();
-  return createServerClient({
-    baseUrl: process.env.NEXT_PUBLIC_INSFORGE_URL!,
-    anonKey: process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY!,
+const cookieStore = await cookies();
+const supabase = createServerClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+  {
     cookies: {
-      get: (name: string) => cookieStore.get(name)?.value ?? null,
-      // The SDK's CreateServerClientOptions only declares `cookies.get`, but
-      // set/remove work at runtime — hence the `as any` cast in the real file.
-      set: (name, value, options) => cookieStore.set(name, value, options),
-      remove: (name) => cookieStore.delete(name),
-    } as never,
-  });
-};
+      getAll: () => cookieStore.getAll(),
+      setAll: (updates) => {
+        for (const { name, value, options } of updates) {
+          cookieStore.set(name, value, options);
+        }
+      },
+    },
+  },
+);
 ```
 
-**Verified against `@insforge/sdk@1.4.4`:**
+```typescript
+// lib/supabase-admin.ts — server-only service-role operations
+import { createClient } from "@supabase/supabase-js";
 
-- There is no `@insforge/ssr` package. The only published subpaths are `.`, `./ssr`, and `./ssr/middleware`.
-- `InsForgeClient` exposes `auth`, `database`, `storage`, `ai`, `functions`, `realtime`, `emails`, `payments` — **no top-level `from()`**. Every query goes through `insforge.database.from(...)`.
-- Auth reads use `insforge.auth.getCurrentUser()` → `{ data: { user }, error }`. `getUser()` is a *different*, synchronous in-memory session getter returning a bare `UserSchema | null` — not a drop-in replacement.
-- The browser client is the full `createClient`, not `createBrowserClient`. Token refresh is handled by the explicit `POST /api/auth/refresh` route plus `updateSession` in `proxy.ts`, not by the SDK's `refreshUrl` cookie flow.
+const admin = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SECRET_KEY!,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+);
+```
+
+### Legacy compatibility shim
+
+`lib/insforge-server.ts` selects `lib/supabase-compat.ts` when
+`LIQUIFI_DATA_BACKEND=supabase`; otherwise it returns the retired InsForge SDK
+client. Existing code still calls `createInsforgeServer()` and
+`insforge.database.from(...)`. New code should use the canonical Supabase
+clients above.
+
+**Rules:**
+
+- Server-only service-role work uses `createSupabaseAdmin()`; never expose
+  `SUPABASE_SECRET_KEY` to the browser.
+- Browser auth/session state uses `@supabase/ssr`; the current browser
+  `insforge` client is legacy and should not be extended.
+- Never mix a browser client into server code or a server client into the browser.
+- Every query remains explicitly scoped to the current user's `department_id`
+  (admin unrestricted); RLS is belt-and-suspenders.
+- `LIQUIFI_DATA_BACKEND` selects server behavior. `NEXT_PUBLIC_DATA_BACKEND`
+  selects the client event-refresh path.
 
 ---
 
@@ -624,7 +659,7 @@ Rules the AI agent must never violate:
 - API routes contain no UI logic. Components contain no DB logic.
 - Agent code in `/agent` never imports from `/components` or `/actions`.
 - Server Actions never call agent functions directly for AI/blockchain work — those go through API routes.
-- All InsForge server-side writes use `createInsforgeServer()` — never the browser client.
+- All Supabase server-side writes use the Supabase server client (or the compatibility shim during migration) — never the browser client.
 - Every mutating action re-checks role × department × resource state server-side — never trust client-provided state.
 - `Event.budget_locked`, `Event.is_locked`, `budget_total` increase flow (proof uploads only, never direct DB updates), and `Entry.status` transitions must always match the state machines in `project-overview.md` — never shortcut a transition.
 - Receipt entries never receive manual field edits after AI parsing — discard and re-upload only.
@@ -636,6 +671,6 @@ Rules the AI agent must never violate:
 - Signed-document verification is a completeness check only — never claim to verify signature authenticity.
 - Once `Event.status = archived`, no route may mutate anything under that event, ever.
 - `Notification` rows are cleaned up on a 1-year retention job; `AuditLog` rows are never deleted.
-- Always scope InsForge queries to the current user's `department_id` (or unrestricted for admin) — never query without this filter.
+- Always scope Supabase queries to the current user's `department_id` (or unrestricted for admin) — never query without this filter.
 - Partial unique indexes on `users` are the source of truth for the one-active-adviser/one-active-treasurer rule — application logic must not assume it alone enforces this.
 - `budget_total` is never written by a direct `events.update({ budget_total })`. It only ever moves through a `budget_proofs` row that verifies as `matched`.

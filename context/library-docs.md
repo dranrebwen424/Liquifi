@@ -26,201 +26,126 @@ Never rely on general training knowledge alone for library APIs — they change 
 
 ---
 
-## InsForge
+## Supabase
 
-**Check first:** Check AGENTS.md for an installed InsForge skill. If an InsForge MCP server is configured — use it. The skill/MCP will have the latest API patterns.
+**Check first:** production uses hosted Supabase. There is no InsForge MCP or
+cloud project anymore. The InsForge-shaped helpers are a temporary
+compatibility layer, not the backend.
 
-### Client vs Server
-
-Two separate instances — never mix them:
+### Client vs server
 
 ```typescript
-// lib/insforge-client.ts — browser context only
-import { createClient } from "@insforge/sdk";
+// lib/supabase-server.ts — Server Components, API routes, Server Actions
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
 
-export const insforge = createClient({
-  baseUrl: process.env.NEXT_PUBLIC_INSFORGE_URL!,
-  anonKey: process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY!,
-});
+const cookieStore = await cookies();
+const supabase = createServerClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+  {
+    cookies: {
+      getAll: () => cookieStore.getAll(),
+      setAll: (updates) => {
+        for (const { name, value, options } of updates) {
+          cookieStore.set(name, value, options);
+        }
+      },
+    },
+  },
+);
 ```
 
 ```typescript
-// lib/insforge-server.ts — server context only
-import { createServerClient } from "@insforge/sdk/ssr";
-import { cookies } from "next/headers";
+// lib/supabase-admin.ts — server-only service-role operations
+import { createClient } from "@supabase/supabase-js";
 
-export const createInsforgeServer = async () => {
-  const cookieStore = await cookies();
-  return createServerClient({
-    baseUrl: process.env.NEXT_PUBLIC_INSFORGE_URL!,
-    anonKey: process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY!,
-    cookies: {
-      get: (name: string) => cookieStore.get(name)?.value ?? null,
-      set: (name: string, value: string, options?: Record<string, unknown>) =>
-        cookieStore.set(name, value, options as never),
-      remove: (name: string) => cookieStore.delete(name),
-    // The SDK's CreateServerClientOptions declares only `cookies.get`; set/remove
-    // work at runtime. That cast is load-bearing — removing it breaks server writes.
-    } as never,
-  });
-};
+const admin = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SECRET_KEY!,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+);
 ```
 
 **Rules:**
 
-- Browser client — Client Components, browser-side auth state, realtime subscriptions
-- Server client — Server Components, API routes, Server Actions, agent functions
-- Never use browser client in server context
-- Never use server client in browser context
+- `SUPABASE_SECRET_KEY` is server-only. Never expose it in `NEXT_PUBLIC_*`.
+- Browser auth/session work uses `@supabase/ssr`; the old browser `insforge`
+  client is legacy and should not be extended.
+- Server code never uses a browser client; browser code never uses the server
+  client or admin client.
+- `lib/insforge-server.ts` selects `lib/supabase-compat.ts` when
+  `LIQUIFI_DATA_BACKEND=supabase`, preserving existing InsForge-shaped call
+  sites. New code should use the Supabase clients directly.
 
-**Verified against `@insforge/sdk@1.4.4`:**
+### Auth and sessions
 
-- There is no `@insforge/ssr` package. The only published subpaths are `.`, `./ssr`, `./ssr/middleware`. Anything importing `@insforge/ssr` is broken.
-- The SDK does export `createBrowserClient`, but this project uses the full `createClient` in the browser and handles refresh itself via `POST /api/auth/refresh` + `updateSession` in `proxy.ts`. Don't "fix" this to `createBrowserClient` — that is a behaviour change, not a correction.
-- The query builder is on `insforge.database`, not the client root.
+- Provider: Supabase Auth (email/password + email OTP).
+- OTP: 6 digits, 10-minute expiry; custom SMTP is configured in Supabase.
+- `proxy.ts` refreshes the Supabase session with `getClaims()` and copies
+  refreshed cookies to the response.
+- Login/logout/refresh/status, signup, OTP, profile creation, and password
+  recovery/change all branch on `LIQUIFI_DATA_BACKEND=supabase`.
+- Auth user IDs were preserved from the InsForge dump; bcrypt password hashes
+  were imported and confirmed by a real login.
+- `public.users` is a profile table linked to `auth.users` by ID. Profile insert
+  and update guard triggers block self-promotion and department/status changes.
 
----
-
-### Auth
-
-```typescript
-// Get current user in server context
-const insforge = await createInsforgeServer();
-const {
-  data: { user },
-  error,
-} = await insforge.auth.getCurrentUser();
-if (!user) redirect("/login");
-
-// In this project prefer the cached wrapper, which also resolves the `users`
-// row and throws instead of returning null: `import { getCurrentUser } from "@/lib/auth-guard"`.
-// Do NOT use `insforge.auth.getUser()` — that is a *synchronous* in-memory
-// session getter returning a bare `UserSchema | null`, with no `{ data, error }`.
-```
-
-OTP flow (defined in `architecture.md` and `build-plan.md`):
-- Signup uses InsForge email/password, then OTP verification (10 min expiry, resend after 60s, max 5/hour)
-- 5 wrong OTP attempts locks the code and forces resend
-- Forgot password uses the same OTP-reset pattern
-- Admin accounts are never created via signup — role selector excludes "Admin" in both UI and server-side validation
-
----
-
-### DB Queries
+### Database queries
 
 ```typescript
-// Read — always scope to department_id.
-// `insforge.database.from(...)`, never `insforge.from(...)` — there is no
-// top-level `from()` on InsForgeClient and calling it throws at runtime.
-const { data, error } = await insforge.database
+const { data, error } = await supabase
   .from("events")
   .select("*")
   .eq("department_id", session.department_id)
   .order("created_at", { ascending: false });
 
-// Insert — takes an array
-const { data, error } = await insforge.database
+const { data, error } = await supabase
   .from("events")
   .insert([{ name, department_id, created_by: user.id, budget_total }])
   .select()
   .single();
-
-// Budget increases — POST /api/proofs (multipart/form-data), not direct DB updates.
-// form fields: eventId, type ("increase"), claimedAmount (numeric string), image (up to 5).
-const form = new FormData();
-form.append("eventId", eventId);
-form.append("type", "increase");
-form.append("claimedAmount", "15000");
-form.append("image", proofImageFile);
-
-const res = await fetch("/api/proofs", { method: "POST", body: form });
-const { success, budget_total, verification_status } = await res.json();
-// verification_status: "matched" → budget_total increased; "mismatch" → audit row only.
 ```
 
-**Rules:**
-
-- Always scope queries to the current user's `department_id` (admin is unrestricted) — never query without this filter
-- Always handle the `error` return — never assume success
-- Use `.single()` when expecting exactly one row
-- Never write a query that bypasses RLS assumptions — RLS is belt-and-suspenders, not a substitute for explicit filtering
-
----
+- Always handle `{ data, error }`.
+- Inserts use array form.
+- Always scope app queries to the current user's `department_id`; admin is
+  unrestricted.
+- RLS policies and helper functions live in `supabase/migrations/`.
+- Partial unique indexes enforce one active adviser/treasurer per department.
+- Mutations still re-check role × department × resource state server-side.
 
 ### Storage
 
-```typescript
-// Upload file
-const { data, error } = await insforge.storage
-  .from("receipts")
-  .upload(`${departmentId}/events/${eventId}/receipts/${entryId}.jpg`, fileBuffer);
-
-// Get public URL
-const { data } = insforge.storage
-  .from("receipts")
-  .getPublicUrl(`${departmentId}/events/${eventId}/receipts/${entryId}.jpg`);
-```
-
-**Storage paths** (keyed by ID, not name — stable across renames):
+Buckets: `receipts`, `signed-reports`, `budget-proofs` private; `avatars`
+public. Keys are unchanged from InsForge:
 
 ```
-storage/
-  receipts/{department_id}/events/{event_id}/receipts/{entry_id}.jpg
-  signed-reports/{department_id}/reports/{report_id}/page-{n}.jpg
-  budget-proofs/{department_id}/events/{event_id}/proofs/{proof_id}-{index}.jpg
-  avatars/{user_id}/{version}.jpg
+receipts/{department_id}/events/{event_id}/receipts/{entry_id}.jpg
+signed-reports/{department_id}/reports/{report_id}/page-{n}.jpg
+budget-proofs/{department_id}/events/{event_id}/proofs/{proof_id}-{index}.jpg
+avatars/{user_id}/{version}.jpg
 ```
 
-**Rules:**
+- All access goes through `lib/storage.ts`.
+- Uploads use `upsert: false`.
+- Private reads remain session-authed proxy routes; stored values are keys, not
+  browser URLs.
+- All 140 historical objects were recovered from the InsForge storage export
+  and uploaded to the matching Supabase keys.
 
-- Receipts: never overwrite a receipt entry image; each object key is unique
-- Reports: never overwrite; each Report row gets its own path
-- Signed pages keyed by `{report_id}`, not event — prevents collision across rejection/regeneration cycles
-- Avatars use a fresh versioned key; store the key in the database and derive public URLs with `getPublicUrl`
-- Never write files to disk — always upload buffer directly to storage
+### Realtime
 
----
+Event dashboards currently use authenticated 5-second polling in
+`EventLiveRefresh` (`NEXT_PUBLIC_DATA_BACKEND=supabase`). Private Broadcast is
+optional future work; polling already re-fetches the RLS-scoped RSC.
 
-### Realtime Subscriptions
+### Migration notes
 
-```typescript
-// The InsForge SDK has NO `insforge.channel()` and no `"postgres_changes"` event —
-// that is the Supabase API. The real surface is `insforge.realtime`:
-//
-//   connect()                              → open the socket
-//   subscribe(topic)                       → returns { ok, error? }
-//   unsubscribe(topic)
-//   on("changed", cb) / off("changed", cb)
-//   disconnect()
-//
-// Working pattern — components/events/EventLiveRefresh.tsx:
-//   insforge.realtime.on("changed", refresh);
-//   await insforge.realtime.connect();
-//   await insforge.realtime.subscribe(`event:${eventId}`);
-```
-
-**How it actually works here:**
-
-- Topics are per **event**, not per department: `event:{eventId}`, fed by Postgres
-  triggers (`notify_event_changed()`, SECURITY DEFINER) on `entries` and `reports`.
-- The payload is deliberately empty (`'{}'::jsonb`). Topics are readable with the
-  anon key, so the broadcast is only ever "something changed" — never row data.
-  Real data still comes from the authenticated, RLS-scoped server query.
-- The handler is just `router.refresh()` behind a global 2s throttle.
-
-**Rules:**
-
-- Never subscribe without a topic, and never use the Supabase `channel().on("postgres_changes")` shape — it does not exist on this SDK
-- Keep the payload data-free; never widen it
-- Never use realtime for auth state — that goes through InsForge's built-in `onAuthStateChange`
-
----
-
-### RLS
-
-- Every table carrying `department_id` gets a row-level policy: adviser and treasurer restricted to `department_id = current_user.department_id`; admin unrestricted
-- Admin-only tables (`departments`, cross-department `audit_logs` reads) use a role check instead
-- See `build-plan.md` — 00 Route × Role × Precondition Matrix — for the full RLS policy definitions
+- Migrations are in `supabase/migrations/`; apply them through Supabase MCP or
+  the Supabase CLI. Do not target the unrelated `pinyagrade` project.
+- `Open` the Supabase project only through env vars; never hardcode keys.
+- The old InsForge API is retired (`503`). Do not add new InsForge calls.
 
 ---
 
@@ -370,7 +295,7 @@ const buffer = await renderToBuffer(
 - Server-side only — never import in client components
 - Always use `renderToBuffer` — not `renderToStream` or `PDFDownloadLink`
 - PDF generation only in `app/api/reports/generate`
-- Generated buffer uploaded directly to InsForge Storage — never written to disk
+- Generated buffer uploaded directly to Supabase Storage — never written to disk
 - Always save public URL to `Report.pdf_url` after upload
 - `revision_count` is system/audit-only — never render it on the PDF
 - See ui-registry `FinancialReportPDF` for the current DOCX-matching layout (6-col table, header per page, balance lines).

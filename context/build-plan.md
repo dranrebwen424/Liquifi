@@ -1,5 +1,10 @@
 # Build Plan
 
+> **Backend migration (2026-12-07):** production now runs on hosted Supabase.
+> InsForge is retired. The 30-feature structure and state machines below remain
+> authoritative; read platform references as Supabase. RLS, auth, storage, and
+> OTP are implemented in `supabase/migrations` and the `/api/auth/*` routes.
+
 ## Core Principle
 
 Full page UI built with mock data first — verified visually before any logic is written. Then functionality is built and wired to the UI step by step. Every feature must be visible and testable before moving to the next. No invisible backend phases.
@@ -12,7 +17,7 @@ Because Liquifi is state-machine heavy, every wiring step must also implement th
 
 ### 00 Route × Role × Precondition Matrix
 
-Build the authorization matrix before any routes or API logic. This single artifact drives both the InsForge RLS policies and the `lib/auth-guard.ts` middleware, making every later wiring step mechanical rather than a judgment call.
+Build the authorization matrix before any routes or API logic. This single artifact drives both the Supabase RLS policies and the `lib/auth-guard.ts` middleware, making every later wiring step mechanical rather than a judgment call.
 
 **Logic:**
 
@@ -27,7 +32,7 @@ Build the authorization matrix before any routes or API logic. This single artif
     - `Entry.status` (must be specific value for transitions)
     - `Report.status` (must be specific value for approve/reject)
     - `Event.status !== 'archived'` (all mutations)
-  - **RLS policy** — the InsForge row-level policy rule
+  - **RLS policy** — the Supabase row-level policy rule
 - Store the matrix as `docs/auth-matrix.md` — it is a spec artifact, not runtime code
 - Build `lib/auth-guard.ts` directly from the matrix: one function that accepts `(requiredRole, departmentId?, preconditionCheck?)` and throws if any check fails
 - Every later phase's wiring step references this matrix instead of re-deriving guard conditions
@@ -57,7 +62,7 @@ Build the complete landing page and auth screen UI.
 
 ### 02 Database Schema
 
-All InsForge tables created before any data is written.
+All Supabase tables created (via `supabase/migrations`) before any data is written.
 
 **Logic:**
 
@@ -73,11 +78,11 @@ All InsForge tables created before any data is written.
 
 ### 03 Auth — Signup, OTP, Approval Routing
 
-Wire the auth shell to InsForge Auth + OTP.
+Wire the auth shell to Supabase Auth + SMTP OTP.
 
 **Logic:**
 
-- InsForge email/password signup, writes `users` row with `account_status = pending_approval`
+- Supabase email/password signup, writes `users` row with `account_status = pending_approval`
 - Email OTP: 10 min expiry, resend after 60s (max 5/hour), 5 wrong attempts locks the OTP and forces resend
 - On verified OTP → `pending_approval` state, redirect to `/pending-approval`
 - Signup role = Adviser → notification/queue entry routed to `/admin/approvals`
@@ -92,7 +97,7 @@ Wire the auth shell to InsForge Auth + OTP.
 
 **Logic:**
 
-- InsForge login with session cookie
+- Supabase login with cookie session
 - Middleware protects `/treasurer/*`, `/adviser/*`, `/admin/*` route groups
 - Each route group layout enforces a server-side role check (never client-only)
 - On login → redirect by role: Treasurer → `/treasurer/home`, Adviser → `/adviser/home`, Admin → `/admin/departments`
@@ -437,7 +442,7 @@ Build the complete signed-document upload / archive UI with mock data.
 
 **Logic:**
 
-- Scheduled function (cron / InsForge scheduled function) hard-deletes `Notification` rows older than 1 year, regardless of `read` state
+- Scheduled function (cron / Supabase pg_cron) hard-deletes `Notification` rows older than 1 year, regardless of `read` state
 - `AuditLog` is never touched by this job — confirmed via test data spanning the retention boundary
 
 ---

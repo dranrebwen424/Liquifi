@@ -64,6 +64,20 @@ Update this file after every completed feature. Any AI agent reading this should
 
 ---
 
+## Backend Migration (2026-12-07)
+
+Production backend is **hosted Supabase**, not InsForge.
+
+- Auth: Supabase Auth + SMTP OTP (6 digits, 10 minutes)
+- DB: 12 app tables imported from the recovery dump; RLS + profile guards in `supabase/migrations/`
+- Storage: 4 buckets, all 140 historical files restored
+- Session: `@supabase/ssr` cookies; `proxy.ts` refreshes via `getClaims()`
+- Server compatibility: `LIQUIFI_DATA_BACKEND=supabase` routes `createInsforgeServer()` through `lib/supabase-compat.ts`
+- Client event refresh: authenticated polling (`NEXT_PUBLIC_DATA_BACKEND=supabase`)
+- Production: https://liquifi-app.vercel.app
+
+Open: Polygon RPC/key are missing in the production runtime, so report approval returns `polygon_tx_hash: null`. Push delivery to a real subscribed browser remains manual verification.
+
 ## Current Status
 
 **Public landing redesign (2026-10-06):** Replaced `/` with a responsive illustrated council story, original animated receipt/folder/scanner/report SVGs, staggered text/section reveals, cursor-responsive background, and a final CTA whose shared page background gradually washes mint with ScrollTrigger. Seven number-only dimensional tiles float/rotate around the CTA. Native mobile navigation and FAQs, Pause/Resume, reduced motion, offscreen/hidden-tab pausing and no-JS-readable content are included. Existing auth routes and backend are unchanged; no dependencies added. Production build, TypeScript, scoped ESLint and the landing render check pass; three SVGs were rasterized and visually inspected. Live browser viewport, pointer, and scroll QA remains pending because no browser provider is connected.
@@ -543,6 +557,8 @@ Update this file after every completed feature. Any AI agent reading this should
 ---
 
 ## Notes
+
+- **[SUPERSEDED 2026-12-07] InsForge specifics:** the SDK import, RLS/realtime, `insforge_*` cookie, and `realtime.publish` notes below describe the retired backend. Production now uses Supabase; see “Backend Migration” above and `supabase/README.md`. Keep the old notes only as historical context.
 
 *(Environment quirks, sandbox limitations, verification commands, and anything a future agent needs before touching this codebase. Append, don't overwrite.)*
 
