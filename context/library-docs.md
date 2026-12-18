@@ -389,48 +389,33 @@ import { FileText, Upload, Download, Check, X, AlertCircle } from "lucide-react"
 
 ## ethers
 
-**Check first:** Check AGENTS.md for an installed ethers skill. ethers is used only for Polygon hash-anchoring — one specific transaction per approved report.
+**Check first:** Check AGENTS.md for an installed ethers skill. ethers is used only for optional Polygon anchoring in `agent/report-anchor.ts` — one self-transaction per approved report, currently dormant while keys are unset.
 
-### Hash-Anchoring (`agent/report-anchor.ts`)
+### Optional Anchoring (`agent/report-anchor.ts`)
 
 ```typescript
-// agent/report-anchor.ts
-// Anchoring happens at exactly one point: Report.status → approved
-import { createHash } from "crypto";
-import { ethers } from "ethers";
+// lib/report-integrity.ts — shared digest (also stored as reports.content_hash)
+import { anchorReport } from "@/agent/report-anchor";
+import { canonicalReportEntries, hashReportContent } from "@/lib/report-integrity";
 
-// SHA-256 hash of the report's immutable content
-const hash = createHash("sha256")
-  .update(fsDocumentNumber + pdfBytes + JSON.stringify(entryIdsAndAmounts))
-  .digest("hex");
-
-// Submit hash to Polygon
-const provider = new ethers.JsonRpcProvider(process.env.POLYGON_RPC_URL!);
-const wallet = new ethers.Wallet(process.env.POLYGON_PRIVATE_KEY!, provider);
-
-const tx = await wallet.sendTransaction({
-  to: wallet.address, // self-transaction — hash stored in tx data
-  data: "0x" + hash,
-  // No value — zero-amount transaction
+const hash = hashReportContent({
+  fsDocumentNumber,
+  pdfBytes,
+  entries: canonicalReportEntries(entryRows), // sorted {id, amount}[]
 });
-
-await tx.wait();
-
-// Store resulting tx hash on Report.polygon_tx_hash
-await createInsforgeServer()
-  .from("reports")
-  .update({ polygon_tx_hash: tx.hash })
-  .eq("id", reportId);
+// agent/report-anchor.ts submits the same digest as a Polygon self-tx:
+//   data: "0x" + hash, to: wallet.address, value: 0
+// and returns tx.hash (stored in reports.polygon_tx_hash) or null when keys are unset.
 ```
 
 **Rules:**
 
 - No anchoring per-entry (too expensive) or at archive time (redundant — content already frozen at approval)
 - Always use `ethers.JsonRpcProvider` — never `ethers.providers` (v5 API removed in v6)
-- Hash inputs: `fs_document_number` + PDF bytes + entry IDs/amounts — must match exact fields the report content depends on
+- Digest inputs come from `hashReportContent()` in `lib/report-integrity.ts` (`fs_document_number` + PDF bytes + canonical sorted `{id, amount}[]` JSON) — never duplicate the formula
 - Self-transaction pattern: send to `wallet.address` with hash in `data` — no ETH value needed
-- Store the transaction hash on `Report.polygon_tx_hash` — never the content hash
-- Polygon keys are server-only environment variables — never exposed to the client
+- Store the transaction hash on `Report.polygon_tx_hash` — never the content hash (that's `content_hash`)
+- Polygon keys are server-only environment variables — never exposed to the client; when unset, return null and let approval succeed
 - Run in `agent/` module via API route `app/api/reports/[reportId]/approve` — never call from Server Actions directly
 
 ---

@@ -12,6 +12,13 @@ import {
   countPdfPages,
 } from "@/agent/document-verifier";
 import { GeminiError } from "@/lib/gemini";
+import {
+  canonicalReportEntries,
+  hashReportContent,
+  hashSignedReportPages,
+  parseReportContentEntries,
+  sameReportEntries,
+} from "@/lib/report-integrity";
 
 // Step 25 — Archive Event. The treasurer uploads every page of the fully
 // signed report; Gemini verifies completeness (fs number, signature marks,
@@ -54,7 +61,9 @@ export async function POST(request: NextRequest, { params }: Props) {
     // Latest approved report — archiving is only reachable from an approved report.
     const { data: report } = await insforge.database
       .from("reports")
-      .select("id, event_id, fs_document_number, status, pdf_url")
+      .select(
+        "id, event_id, fs_document_number, status, pdf_url, content_hash, content_entries",
+      )
       .eq("event_id", eventId)
       .eq("status", "approved")
       .order("generated_at", { ascending: false })
@@ -78,6 +87,63 @@ export async function POST(request: NextRequest, { params }: Props) {
     }
     if ((unresolvedRows?.length ?? 0) > 0) {
       return errorResponse("Resolve the unresolved overspend before archiving.", 409);
+    }
+
+    // ── Stored report integrity check (blocks archive-time drift) ──
+    let pdfBytes: Uint8Array;
+    try {
+      const pdfBlob = await getReportPdfBlob(report.id);
+      pdfBytes = new Uint8Array(await pdfBlob.arrayBuffer());
+    } catch (pdfErr) {
+      console.error("[api/events/archive] stored report PDF read failed:", pdfErr);
+      return errorResponse("Stored report PDF not found.", 409);
+    }
+
+    if (report.content_hash || report.content_entries) {
+      const snapshot = parseReportContentEntries(report.content_entries);
+      if (!report.content_hash || !snapshot) {
+        console.error("[api/events/archive] integrity baseline incomplete:", report.id);
+        return errorResponse(
+          "Report integrity baseline is incomplete. Archiving blocked.",
+          409,
+        );
+      }
+      const storedPdfHash = hashReportContent({
+        fsDocumentNumber: report.fs_document_number,
+        pdfBytes,
+        entries: snapshot,
+      });
+      if (storedPdfHash !== report.content_hash) {
+        console.error("[api/events/archive] stored report PDF hash mismatch:", report.id);
+        return errorResponse(
+          "Stored report PDF does not match its approved content hash. Archiving blocked.",
+          409,
+        );
+      }
+      const { data: currentEntries, error: currentEntriesError } = await insforge.database
+        .from("entries")
+        .select("id, amount")
+        .eq("event_id", eventId)
+        .eq("status", "deducted");
+      if (currentEntriesError) {
+        console.error(
+          "[api/events/archive] entry snapshot check failed:",
+          currentEntriesError,
+        );
+        return errorResponse("Failed to check report entries.", 500);
+      }
+      if (
+        !sameReportEntries(
+          canonicalReportEntries(currentEntries ?? []),
+          snapshot,
+        )
+      ) {
+        console.error("[api/events/archive] event entries differ from snapshot:", report.id);
+        return errorResponse(
+          "Event entries no longer match the approved report snapshot. Archiving blocked.",
+          409,
+        );
+      }
     }
 
     // Expected signatories — the verifier checks a mark per block.
@@ -106,22 +172,20 @@ export async function POST(request: NextRequest, { params }: Props) {
 
     const signedUrls: string[] = [];
     const pagesAsDataUrls: string[] = [];
+    const signedPageBytes: Uint8Array[] = [];
     for (let i = 0; i < files.length; i++) {
+      const bytes = new Uint8Array(await files[i].arrayBuffer());
+      signedPageBytes.push(bytes);
       const { key } = await uploadSignedReport(report.id, i + 1, files[i]);
       uploadedKeys.push(key);
       signedUrls.push(key);
       pagesAsDataUrls.push(
-        `data:${files[i].type || "image/jpeg"};base64,${Buffer.from(
-          await files[i].arrayBuffer(),
-        ).toString("base64")}`,
+        `data:${files[i].type || "image/jpeg"};base64,${Buffer.from(bytes).toString("base64")}`,
       );
     }
 
     // ── Verify (completeness/presence only — never authenticity) ──
-    const pdfBlob = await getReportPdfBlob(report.id);
-    const expectedPageCount = countPdfPages(
-      new Uint8Array(await pdfBlob.arrayBuffer()),
-    );
+    const expectedPageCount = countPdfPages(pdfBytes);
     const result = await verifySignedDocument({
       fsDocumentNumber: report.fs_document_number,
       signatories: signatories ?? [],
@@ -155,6 +219,7 @@ export async function POST(request: NextRequest, { params }: Props) {
     }
 
     // ── Race-safe terminal archive: event must still be open ──
+    const signedContentHash = hashSignedReportPages(signedPageBytes);
     const now = new Date().toISOString();
     const { data: updatedEvent, error: updateError } = await insforge.database
       .from("events")
@@ -178,6 +243,7 @@ export async function POST(request: NextRequest, { params }: Props) {
       .update({
         signed_document_urls: signedUrls,
         signed_page_count: expectedPageCount,
+        signed_content_hash: signedContentHash,
         signing_confirmed_by: user.id,
         signing_confirmed_at: now,
       })
@@ -197,6 +263,8 @@ export async function POST(request: NextRequest, { params }: Props) {
           report_id: report.id,
           signed_page_count: expectedPageCount,
           signatory_count: signatories?.length ?? 0,
+          content_hash: report.content_hash ?? null,
+          signed_content_hash: signedContentHash,
         },
       },
     ]);

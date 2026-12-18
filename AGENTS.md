@@ -35,7 +35,7 @@ Read in this exact order before any implementation:
 - **`budget_locked` and `is_locked` are derived** — never persist them as independent booleans. `budget_locked` = EXISTS(entry WHERE event_id = X) — any entry row, statuses irrelevant; locks never reopen. `is_locked` = EXISTS(report WHERE event_id = X AND status IN ('pending_adviser_approval','approved')).
 - **A failed AI parse never creates an Entry row** — the image stays client-side as a retryable upload. Only a successful parse creates the row at `ai_parsed`.
 - **Reports are never overwritten** — every regeneration after rejection/cancellation creates a new `Report` row reusing the same `fs_document_number` with `revision_count` incremented.
-- **Polygon anchoring happens exactly once** — at the moment `Report.status` transitions to `approved`. Never call it from any other trigger.
+- **Report integrity baselines are set once** — `content_hash` + `content_entries` when `Report.status` transitions to `approved` (SHA-256 of `fs_document_number` + PDF bytes + canonical sorted `{id, amount}[]` JSON); `signed_content_hash` when the event is archived (uploaded signed pages in order). `agent/report-anchor.ts` Polygon anchoring is optional/dormant, runs only at that same approval transition, and never blocks approval.
 - **Once `Event.status = archived`**, every mutation under that event is rejected at the guard layer, regardless of role.
 - **Void authority belongs to the current active treasurer** of the department — looked up fresh at void time, never assumed from `created_by`.
 - **Role checks are server-side** in route group layouts — navigation visibility is cosmetic only, never the security boundary.
@@ -285,9 +285,14 @@ Entry status transitions: see `project-overview.md` → Logging Expenses and Voi
 | status | text | pending_adviser_approval / approved / rejected / cancelled |
 | pdf_url | text | |
 | revision_count | integer | Audit-only, never printed on PDF |
-| polygon_tx_hash | text | Set on approval |
+| content_hash | text | Local SHA-256 baseline, set on approval; null on historical rows |
+| content_entries | jsonb | Sorted `{id, amount}[]` snapshot used in `content_hash`, set on approval |
+| signed_content_hash | text | SHA-256 of signed-page bytes in page order, set on archive |
+| polygon_tx_hash | text | Optional Polygon self-tx hash — null while anchoring is dormant |
 
 See `architecture.md` for the full schema: `report_signatories`, `entry_comments`, `department_report_counters`, `notifications`, `push_subscriptions`, `audit_logs`.
+
+**Report tamper-evidence (local baseline):** `lib/report-integrity.ts` owns canonicalization and hashing. Approval snapshots the deducted `{id, amount}` entries sorted by `id` and stores `content_hash` + `content_entries` atomically with `status = approved`. Archive rejects (409) if the stored report PDF or current deducted entries drift from that snapshot; legacy rows with null baseline are allowed. `GET /api/reports/[reportId]/verify` re-hashes the stored PDF, current entries, and archived signed pages against the recorded baselines without an upload; `POST` accepts one external PDF (`file`, ≤ 10 MB) and compares it to the same baseline. No stored copy is modified. This detects accidental corruption and normal-user edits; it is not a third-party-verified seal. Never claim "blockchain-secured".
 
 ## Storage
 
@@ -428,13 +433,13 @@ Signed-document completeness check — **not** a forgery/authenticity check.
 | `signup_approved` / `signup_rejected` | Signup resolved | Applicant |
 | `report_rejected` | Adviser rejects report | Treasurer |
 
-## ethers (Polygon Hash-Anchoring)
+## ethers (Optional Polygon Anchoring — Dormant)
 
-- Only used in `agent/report-anchor.ts` — one specific transaction per approved report
-- SHA-256 hash of `(fs_document_number + PDF bytes + entry IDs/amounts)` → submitted as self-transaction
+- Only used in `agent/report-anchor.ts` — one specific self-transaction per approved report
+- Digest comes from `hashReportContent()` in `lib/report-integrity.ts`: SHA-256 of `fs_document_number` + PDF bytes + canonical sorted `{id, amount}[]` JSON (the same value stored in `reports.content_hash`), submitted as `data: "0x" + hex`
 - Always use `ethers.JsonRpcProvider` (not `ethers.providers` — v5 API removed in v6)
 - Keys: `POLYGON_RPC_URL` + `POLYGON_PRIVATE_KEY` in `.env.local`, server-side only
-- **Outstanding:** production currently logs `[report-anchor] POLYGON_RPC_URL / POLYGON_PRIVATE_KEY missing — skipping anchor` and leaves `polygon_tx_hash` null. Approval still succeeds; anchoring is best-effort until valid keys are set
+- **Dormant:** keys are intentionally unset in production; `anchorReport` logs `[report-anchor] … skipping anchor` and returns null. Approval still succeeds with the local SHA-256 baseline. Enable keys only when an external witness is explicitly required; do not claim blockchain security
 
 ## zod
 
@@ -476,8 +481,8 @@ const poppins = Poppins({ subsets: ["latin"], weight: ["400", "500", "600", "700
 | `WEB_PUSH_PUBLIC_KEY` | `lib/web-push.ts`, client subscription |
 | `WEB_PUSH_PRIVATE_KEY` | `lib/web-push.ts` |
 | `WEB_PUSH_SUBJECT` | `lib/web-push.ts` |
-| `POLYGON_RPC_URL` | `agent/report-anchor.ts` (currently unset in production) |
-| `POLYGON_PRIVATE_KEY` | `agent/report-anchor.ts` (currently unset in production) |
+| `POLYGON_RPC_URL` | `agent/report-anchor.ts` (optional; dormant — unset in production) |
+| `POLYGON_PRIVATE_KEY` | `agent/report-anchor.ts` (optional; dormant — unset in production) |
 
 `NEXT_PUBLIC_` prefix means the variable is exposed to the browser. Never add `NEXT_PUBLIC_` to secret keys.
 

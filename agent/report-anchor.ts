@@ -1,10 +1,11 @@
-import { createHash } from "crypto";
 import { ethers } from "ethers";
+import { hashReportContent } from "@/lib/report-integrity";
+import type { ReportContentEntry } from "@/types";
 
 export type ReportAnchorInput = {
   fsDocumentNumber: string;
   pdfBytes: Uint8Array;
-  entryIdsAndAmounts: { id: string; amount: number }[];
+  entryIdsAndAmounts: ReportContentEntry[];
 };
 
 /**
@@ -27,12 +28,12 @@ export async function anchorReport(input: ReportAnchorInput): Promise<string | n
     const provider = new ethers.JsonRpcProvider(rpcUrl);
     const wallet = new ethers.Wallet(privateKey, provider);
 
-    // SHA-256 over (fs_document_number + PDF bytes + entry IDs/amounts)
-    const hash = createHash("sha256")
-      .update(input.fsDocumentNumber)
-      .update(Buffer.from(input.pdfBytes))
-      .update(JSON.stringify(input.entryIdsAndAmounts))
-      .digest("hex");
+    // SHA-256 over (fs_document_number + PDF bytes + sorted entry IDs/amounts)
+    const hash = hashReportContent({
+      fsDocumentNumber: input.fsDocumentNumber,
+      pdfBytes: input.pdfBytes,
+      entries: input.entryIdsAndAmounts,
+    });
 
     const tx = await wallet.sendTransaction({
       to: wallet.address, // self-transaction — the hash lives in tx data

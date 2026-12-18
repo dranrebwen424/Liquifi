@@ -388,7 +388,7 @@ Build the complete report review UI with mock data.
 **Logic:**
 
 - Approve → single action: stamps `overspend_resolved_by/at` on every unresolved overspend entry for the event AND sets `Report.status = approved`; `Event.is_locked` stays true through to archiving
-- On approval: `agent/report-anchor.ts` computes SHA-256 hash of (`fs_document_number` + final PDF bytes + full set of entry IDs/amounts), submits to Polygon, stores `polygon_tx_hash` on the `Report` row — this is the only point anchoring ever happens
+- On approval: snapshots the deducted entries sorted by `id` and stores the local baseline `content_hash` = SHA-256(`fs_document_number` + generated PDF bytes + `JSON.stringify(sorted {id, amount}[])`) with `content_entries`, via `lib/report-integrity.ts`. The optional `agent/report-anchor.ts` Polygon self-tx uses the same digest, soft-fails, and is dormant while keys are unset
 - Reject → `rejection_reason` required; optional `EntryComment` rows saved (tied to this `report_id`, so they stay attached to the revision they were made against); `Event.is_locked` returns to false
 - Fresh push notification to the treasurer on every regeneration cycle, same payload shape as original ("[Event name] report ready for approval") — confirmed working on resubmission, not just first generation
 
@@ -419,7 +419,8 @@ Build the complete signed-document upload / archive UI with mock data.
 - `agent/document-verifier.ts` (Gemini, `gemini-3.5-flash-lite`) checks: `fs_document_number` on uploaded pages matches this report, signature-like marks present in each expected signatory block, page count matches the originally generated PDF
 - Scope explicitly limited to completeness/presence checks — never claims authenticity verification
 - Any check fails → reject upload, show reason, modal stays open, nothing saved
-- All pass → `signed_document_urls`, `signing_confirmed_by/at` saved; `Event.status = archived` (terminal); `archived_at`/`archived_by` recorded
+- Baseline drift check before uploads: stored report PDF + current deducted entries must match `content_hash`/`content_entries` (409 otherwise); legacy rows with null baseline are allowed
+- All pass → `signed_document_urls`, `signed_page_count`, `signed_content_hash` (SHA-256 of uploaded page bytes in order), `signing_confirmed_by/at` saved; `Event.status = archived` (terminal); `archived_at`/`archived_by` recorded
 - Once archived: every route under this event rejects mutation attempts at the guard layer, regardless of role — approved report remains downloadable/printable indefinitely
 
 ---

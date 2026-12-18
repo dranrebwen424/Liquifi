@@ -8,6 +8,7 @@ import LottiePlayer from "@/components/LottiePlayer";
 import { ApprovalDecisionDialog } from "@/components/adviser/ApprovalDecisionDialog";
 import { FolderCard } from "@/components/events/FolderCard";
 import { entryTitle } from "@/components/entries/entry-title";
+import { ReportIntegrityCheck } from "@/components/reports/ReportIntegrityCheck";
 import { StatusBadge, reportStatusMap } from "@/components/ui/StatusBadge";
 import type { getEventDashboard } from "@/lib/queries/events";
 import type { ReportForDashboard } from "@/lib/queries/reports";
@@ -154,6 +155,12 @@ export function AdviserReportReview({ event, report, role = "adviser" }: Props) 
         <div aria-live="polite" className="mt-5 flex items-center gap-2 text-xs text-text-inverse/80">
           <StatusBadge {...status} /> {event.status === "archived" ? "Archived" : status.label}
         </div>
+        {displayStatus === "approved" && (
+          <ReportIntegrityCheck
+            reportId={report.id}
+            className="mt-4 border-t border-text-inverse/15 pt-4"
+          />
+        )}
         {canReview && (
           <div className="mt-5 grid grid-cols-2 gap-3">
             <button ref={approveButton} type="button" onClick={() => openDecision("approve")} disabled={busy}

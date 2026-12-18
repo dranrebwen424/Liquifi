@@ -104,6 +104,11 @@ export type Entry = {
   overspend_resolved_at: string | null;
 };
 
+export type ReportContentEntry = {
+  id: string;
+  amount: number;
+};
+
 export type Report = {
   id: string;
   event_id: string;
@@ -118,6 +123,9 @@ export type Report = {
   signed_page_count: number | null;
   signing_confirmed_by: string | null;
   signing_confirmed_at: string | null;
+  content_hash: string | null;
+  content_entries: ReportContentEntry[] | null;
+  signed_content_hash: string | null;
   polygon_tx_hash: string | null;
 };
 

@@ -5,6 +5,11 @@ import { createInsforgeServer } from "@/lib/insforge-server";
 import { getReportPdfBlob } from "@/lib/storage";
 import { createNotification } from "@/lib/notifications";
 import { anchorReport } from "@/agent/report-anchor";
+import {
+  canonicalReportEntries,
+  hashReportContent,
+} from "@/lib/report-integrity";
+import type { ReportContentEntry } from "@/types";
 
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -54,6 +59,35 @@ export async function POST(request: Request, { params }: Props) {
     }
     const unresolvedCount = unresolvedRows?.length ?? 0;
 
+    // Local integrity baseline: snapshot the deducted entries and hash the
+    // stored PDF before the status flip, so the baseline lands atomically with
+    // approval. Kept best-effort like anchoring so storage hiccups never block
+    // approval.
+    let contentHash: string | null = null;
+    let contentEntries: ReportContentEntry[] | null = null;
+    let pdfBytes: Uint8Array | null = null;
+    try {
+      const { data: entries, error: entriesError } = await insforge.database
+        .from("entries")
+        .select("id, amount")
+        .eq("event_id", event.id)
+        .eq("status", "deducted")
+        .order("id", { ascending: true });
+      if (entriesError) throw entriesError;
+      const pdfBlob = await getReportPdfBlob(reportId);
+      if (Array.isArray(entries) && pdfBlob) {
+        contentEntries = canonicalReportEntries(entries);
+        pdfBytes = new Uint8Array(await pdfBlob.arrayBuffer());
+        contentHash = hashReportContent({
+          fsDocumentNumber: report.fs_document_number,
+          pdfBytes,
+          entries: contentEntries,
+        });
+      }
+    } catch (integrityErr) {
+      console.error("[api/reports/approve] integrity baseline failed:", integrityErr);
+    }
+
     // 1. Acknowledge overspend first — stamp BEFORE the report flips approved.
     if (unresolvedCount > 0) {
       const { error: stampError } = await insforge.database
@@ -75,7 +109,12 @@ export async function POST(request: Request, { params }: Props) {
     // 2. Race-safe approval — only if still pending_adviser_approval.
     const { data: updated, error: updateError } = await insforge.database
       .from("reports")
-      .update({ status: "approved" })
+      .update({
+        status: "approved",
+        ...(contentHash && contentEntries
+          ? { content_hash: contentHash, content_entries: contentEntries }
+          : {}),
+      })
       .eq("id", reportId)
       .eq("status", "pending_adviser_approval")
       .select("id");
@@ -87,20 +126,15 @@ export async function POST(request: Request, { params }: Props) {
       return errorResponse("This report has already been reviewed.", 409);
     }
 
-    // 3. Polygon anchoring — soft-fail, never blocks the approval.
+    // 3. Polygon anchoring — optional external witness, soft-fail, never
+    // blocks the approval. Reuses the exact baseline digest.
     let polygonTxHash: string | null = null;
     try {
-      const { data: entries } = await insforge.database
-        .from("entries")
-        .select("id, amount")
-        .eq("event_id", event.id)
-        .eq("status", "deducted");
-      const pdfBlob = await getReportPdfBlob(reportId);
-      if (entries && pdfBlob) {
+      if (contentHash && contentEntries && pdfBytes) {
         polygonTxHash = await anchorReport({
           fsDocumentNumber: report.fs_document_number,
-          pdfBytes: new Uint8Array(await pdfBlob.arrayBuffer()),
-          entryIdsAndAmounts: entries,
+          pdfBytes,
+          entryIdsAndAmounts: contentEntries,
         });
         if (polygonTxHash) {
           await insforge.database
@@ -125,6 +159,7 @@ export async function POST(request: Request, { params }: Props) {
           event_id: event.id,
           fs_document_number: report.fs_document_number,
           unresolved_overspend_count: unresolvedCount,
+          content_hash: contentHash,
           polygon_tx_hash: polygonTxHash,
         },
       },
@@ -158,7 +193,11 @@ export async function POST(request: Request, { params }: Props) {
     revalidatePath("/treasurer/home");
     revalidatePath(`/treasurer/events/${event.id}`);
 
-    return NextResponse.json({ success: true, polygon_tx_hash: polygonTxHash });
+    return NextResponse.json({
+      success: true,
+      content_hash: contentHash,
+      polygon_tx_hash: polygonTxHash,
+    });
   } catch (err) {
     console.error("[api/reports/approve]", err);
     const status =

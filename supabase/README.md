@@ -99,7 +99,9 @@ Remaining: broader mutation regression for event creation, entries, report gener
 
 Production write-flow smoke passed on a disposable QA department: create event with verified budget proof, submit a manual expense, adviser batch approve, generate a PDF report, approve the report, and archive it with a synthetic signed page. Report approval returned `success`, but `polygon_tx_hash` was `null`: the production function logged `POLYGON_RPC_URL / POLYGON_PRIVATE_KEY missing — skipping anchor`. The archive verifier passed and the event became `archived`. QA data and storage objects were removed afterward.
 
-Remaining: provide valid Polygon RPC/key env and verify one anchored approval. Push delivery to a real subscribed browser is also still manual.
+Remaining: push delivery to a real subscribed browser remains manual verification. Polygon anchoring is optional and intentionally dormant while its keys are unset (see Phase 1 report tamper-evidence below).
+
+**Report tamper-evidence (Phase 1):** migration `20261219000000_liquifi_report_integrity.sql` adds `reports.content_hash`, `reports.content_entries`, and `reports.signed_content_hash`. Approval records the local SHA-256 baseline (fs document number + stored PDF bytes + sorted deducted `{id, amount}[]` snapshot); archive blocks on stored-PDF/entry drift and records the signed-page bundle hash; `GET/POST /api/reports/[reportId]/verify` checks stored or uploaded copies; report cards show `ReportIntegrityCheck`. Legacy rows keep null baselines (`not_recorded`). Polygon anchoring remains dormant and `polygon_tx_hash` stays null; no blockchain-secured claims.
 
 ## Remaining rollout
 

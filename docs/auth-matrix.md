@@ -51,7 +51,7 @@ Phase 0 authorization foundation. This single artifact drives both the InsForge 
 | `actions/reports.ts → signatorySetup` | POST (action) | treasurer | yes | Only before first report generation for the event | DEPT |
 | `/api/reports/[reportId]/cancel` | POST | treasurer | yes | `Report.status = pending_adviser_approval` (only before adviser acts); `Event.status != 'archived'`. Side effect: `Event.is_locked = false` | DEPT |
 | `actions/reports.ts → cancelReport` | POST (action) | treasurer | yes | `Report.status = pending_adviser_approval`; `Event.status != 'archived'` | DEPT |
-| `/api/events/[eventId]/archive` | POST | treasurer | yes | Pre: `Report.status = approved` for event; `Event.has_unresolved_overspend = false`; `Event.status != 'archived'`. Side effect: `Event.status = archived` (terminal) | DEPT |
+| `/api/events/[eventId]/archive` | POST | treasurer | yes | Pre: `Report.status = approved` for event; `Event.has_unresolved_overspend = false`; `Event.status != 'archived'`; stored PDF/current deducted entries match approved baseline (legacy null baseline allowed). Side effect: `Event.status = archived` (terminal); `signed_content_hash` recorded | DEPT |
 
 ## Adviser
 
@@ -65,7 +65,8 @@ Phase 0 authorization foundation. This single artifact drives both the InsForge 
 | `/adviser/notifications` | GET | adviser | n/a | — | DEPT |
 | `/adviser/profile` | GET | adviser | n/a | — | DEPT |
 | `/api/entries/[entryId]/approve` | POST | adviser | yes | `Entry.status = pending_approval`, `Entry.type = manual`, `Event.status != 'archived'` (not voided) | DEPT |
-| `/api/reports/[reportId]/approve` | POST | adviser | yes | `Report.status = pending_adviser_approval`, `Event.status != 'archived'`. Side effect: resolves overspend + `Report.status = approved`; `Event.is_locked` stays true; Polygon anchor | DEPT |
+| `/api/reports/[reportId]/approve` | POST | adviser | yes | `Report.status = pending_adviser_approval`, `Event.status != 'archived'`. Side effect: resolves overspend + `Report.status = approved` + local `content_hash`/`content_entries` baseline (optional Polygon anchor, dormant); `Event.is_locked` stays true | DEPT |
+| `/api/reports/[reportId]/verify` | GET / POST | treasurer \| adviser \| admin | yes | Historical baseline optional: null hash/snapshot returns `not_recorded`. GET re-hashes stored PDF/current deducted entries/archived signed pages; POST checks one uploaded PDF (`file`, ≤ 10 MB) and discards it — no writes | DEPT |
 | `/api/reports/[reportId]/reject` | POST | adviser | yes | `Report.status = pending_adviser_approval`, `Event.status != 'archived'`. Side effect: `Event.is_locked = false` | DEPT |
 | `/api/approvals/treasurer` | POST | adviser | yes | Target user `account_status = pending_approval` AND `role = treasurer` AND `department_id = actor.department_id` | DEPT |
 

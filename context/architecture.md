@@ -9,7 +9,7 @@
 | Push notifications           | Web Push API + `web-push` + Service Worker  | Adviser/treasurer alerts                             |
 | AI                           | Google Gemini (receipt parsing + document verification) | Receipt OCR/parsing, signed-document completeness check |
 | PDF generation               | @react-pdf/renderer                         | Financial Report PDF rendering                       |
-| Immutability                 | Polygon (hash-anchoring only)               | Tamper-evidence for approved reports                 |
+| Immutability                 | Local SHA-256 baselines + optional Polygon anchoring (dormant) | Tamper-evidence for approved reports and signed-page bundles |
 | Styling                      | Tailwind CSS + shadcn/ui                    | UI components and styling                            |
 | Icons                        | lucide-react                               | All iconography                                    |
 | Animation (micro)            | framer-motion                              | Mount/unmount, stagger, spring, layout transitions |
@@ -78,11 +78,12 @@
 │       │   └── [entryId]/image/route.ts           → Session-authed receipt blob proxy (?i=N)
 │       ├── reports/
 │       │   ├── generate/route.tsx                  → PDF generation + fs_document_number assignment
-│       │   ├── [reportId]/approve/route.ts         → Overspend resolution + approval + Polygon anchor
+│       │   ├── [reportId]/approve/route.ts         → Overspend resolution + approval + content baseline + optional Polygon anchor
 │       │   ├── [reportId]/reject/route.ts
 │       │   ├── [reportId]/cancel/route.ts
+│       │   ├── [reportId]/verify/route.ts           → Stored/uploaded report integrity check
 │       │   └── [reportId]/pdf/route.ts             → Private PDF proxy (?dl=1 → attachment)
-│       ├── events/[eventId]/archive/route.ts       → Signed-document upload + AI completeness check
+│       ├── events/[eventId]/archive/route.ts       → Baseline drift check + signed-document upload + AI completeness check + signed-page hash
 │       ├── proofs/
 │       │   ├── route.ts                            → Initial budget + verified increase
 │       │   └── [proofId]/image/route.ts            → Proof blob proxy (?i=N)
@@ -105,7 +106,7 @@
 │   ├── receipt-parser.ts                          → Gemini OCR + field extraction
 │   ├── budget-proof-parser.ts                     → Budget proof amount extraction
 │   ├── document-verifier.ts                       → Signed-document completeness check
-│   ├── report-anchor.ts                           → Polygon hash-anchoring (the ONLY tx in the app)
+│   ├── report-anchor.ts                           → Optional Polygon anchor (dormant; soft-fail)
 │   └── types.ts
 ├── actions/
 │   ├── events.ts / entries.ts / departments.ts
@@ -205,7 +206,9 @@ Adviser approves → API route app/api/reports/[reportId]/approve
         ↓
 Overspend entries resolved + Report.status = approved
         ↓
-agent/report-anchor.ts — SHA-256 hash of (fs_document_number + PDF bytes + entry IDs/amounts) → Polygon
+lib/report-integrity.ts — content_hash + content_entries snapshot (SHA-256 of fs_document_number + PDF bytes + sorted {id, amount}[])
+        ↓
+agent/report-anchor.ts — optional Polygon self-tx with the same digest (dormant, soft-fail)
 ```
 
 ### Event Archiving (API Route + Agent)
@@ -215,11 +218,13 @@ Treasurer uploads signed document pages
         ↓
 API route app/api/events/[eventId]/archive
         ↓
+Stored report PDF + current deducted entries checked against content_hash/content_entries baseline (legacy null baseline allowed; drift → 409)
+        ↓
 Calls agent/document-verifier.ts (Gemini)
         ↓
 Checks: fs_document_number match, signature marks per signatory, page count match
         ↓
-All pass → signed_document_urls saved → Event.status = archived (terminal)
+All pass → signed_document_urls + signed_content_hash saved → Event.status = archived (terminal)
 ```
 
 ### Password Reset (Forgot Password)
@@ -382,7 +387,10 @@ UNIQUE(department_id) WHERE role = 'treasurer' AND account_status = 'active'
 | signed_page_count                        | integer     | Used by AI page-count check                                          |
 | signing_confirmed_by / at                | uuid / timestamptz |                                                                |
 | acknowledged_by_adviser / acknowledged_at | boolean / timestamptz |                                                          |
-| polygon_tx_hash                          | text        | Set on approval — hash of `fs_document_number` + PDF bytes + entry IDs/amounts |
+| content_hash                             | text        | Set on approval — SHA-256 of `fs_document_number` + PDF bytes + canonical sorted `{id, amount}[]` JSON; null on historical rows |
+| content_entries                          | jsonb       | Sorted `{id, amount}[]` snapshot used in `content_hash` |
+| signed_content_hash                      | text        | Set on archive — SHA-256 of uploaded signed-page bytes in page order (length-prefixed) |
+| polygon_tx_hash                          | text        | Optional Polygon self-tx hash — null while anchoring is dormant |
 
 ### `report_signatories`
 
@@ -635,20 +643,33 @@ A failed or malformed parse **never creates an Entry row** — the image stays c
 
 ---
 
-## Polygon Hash-Anchoring Pattern
+## Report Integrity & Optional Polygon Anchoring
 
 ```typescript
-// agent/report-anchor.ts
-// Anchoring happens at exactly one point: Report.status → approved
-import { createHash } from "crypto";
+// lib/report-integrity.ts — shared by approval, verification, and archive
+type ReportContentEntry = { id: string; amount: number };
 
-const hash = createHash("sha256")
-  .update(fsDocumentNumber + pdfBytes + JSON.stringify(entryIdsAndAmounts))
-  .digest("hex");
+// Sorted by id so query order never changes the digest.
+const contentHash = hashReportContent({
+  fsDocumentNumber,
+  pdfBytes,
+  entries, // canonicalReportEntries(rows).map({ id, amount: Number(amount) })
+});
+// hashReportContent = sha256(fs_document_number + PDF bytes + JSON.stringify(sorted entries))
 
-// Submit hash to Polygon, store resulting tx hash on Report.polygon_tx_hash
-// No anchoring per-entry (too expensive) or at archive time (redundant — content already frozen at approval)
+// approval stores content_hash + content_entries on Report;
+// archive stores signed_content_hash = hashSignedReportPages(pageBytes[]);
+// GET /api/reports/[reportId]/verify re-hashes stored PDF/current entries/signed pages;
+// POST hashes one uploaded external PDF and discards it.
+
+// agent/report-anchor.ts — optional external witness (dormant while keys unset)
+// Uses the same digest, self-tx `data: "0x" + contentHash`, soft-fails to null.
+// Never required for approval and never claim "blockchain-secured".
 ```
+
+- The local baseline detects corruption, storage edits, and normal-user modifications; it is not a third-party-verified seal.
+- Legacy rows with null `content_hash`/`content_entries` report `not_recorded` and are not blocked from archiving; archive still computes `signed_content_hash` for them.
+- Polygon anchoring runs only at approval (never per-entry or at archive) and only when `POLYGON_RPC_URL`/`POLYGON_PRIVATE_KEY` are configured.
 
 ---
 
@@ -667,7 +688,7 @@ Rules the AI agent must never violate:
 - Void is only permitted while `Event.is_locked = false`, and is always attributed to the **current active treasurer**, regardless of who created the entry.
 - Reports are never overwritten — every regeneration creates a new `Report` row reusing the same `fs_document_number`, with `revision_count` incremented (audit-only, never printed on the PDF).
 - No more than one `Report` per event may be `pending_adviser_approval` or `approved` at a time.
-- Polygon anchoring happens exactly once per report, at the moment it becomes `approved`.
+- Report integrity baselines are recorded once: `content_hash` + `content_entries` at approval, `signed_content_hash` at archive (legacy rows without a content baseline stay verifiable as `not_recorded`). Optional Polygon anchoring runs once per approved report, only when configured, and never blocks approval.
 - Signed-document verification is a completeness check only — never claim to verify signature authenticity.
 - Once `Event.status = archived`, no route may mutate anything under that event, ever.
 - `Notification` rows are cleaned up on a 1-year retention job; `AuditLog` rows are never deleted.

@@ -193,7 +193,8 @@ export async function parseReceipt(
 - A failed AI parse never creates an `Entry` row — this must be enforced in the calling API route, not assumed
 - Agent functions never import from `components/` or `actions/`
 - Agent functions never use React hooks or browser APIs
-- Polygon anchoring logic (`agent/report-anchor.ts`) only ever runs at the single point defined in `architecture.md` — a `Report` transitioning to `approved` — never call it from any other trigger
+- Optional Polygon anchoring (`agent/report-anchor.ts`) only ever runs at the single point defined in `architecture.md` — a `Report` transitioning to `approved` — never call it from any other trigger; it soft-fails and is dormant while keys are unset
+- Report integrity hashing lives in `lib/report-integrity.ts` (`hashReportContent`, `hashSignedReportPages`, `canonicalReportEntries`) — reuse it for approve/archive/verify instead of duplicating the formula
 
 ---
 
@@ -461,7 +462,7 @@ Approved dependencies for this project:
 | `web-push` | Web Push notification sending | Server-side only |
 | `nodemailer` | Transactional email (welcome mail, OTP-adjacent notices) | `lib/email.ts`, server-side only |
 | `@react-pdf/renderer` | Financial Report PDF generation | Server-side only, `renderToBuffer` |
-| `ethers` | Polygon hash-anchoring | v6 API, `JsonRpcProvider` |
+| `ethers` | Optional Polygon anchoring (dormant) | v6 API, `JsonRpcProvider` |
 | `zod` | Schema validation | Use `safeParse`, never `parse` |
 | `pdfjs-dist` | **Dev-only** — `scripts/check-signatory-wrap.mjs` inspects the generated PDF | Not imported by app code. Not Node-safe for SSR (`DOMMatrix` at module scope) — never import it from a component or route |
 | `framer-motion` | Micro-interactions — spring, stagger, layout animations | Tier 2 in animation selection |

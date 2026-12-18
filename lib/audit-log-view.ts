@@ -109,7 +109,22 @@ export function auditLogView(action: string, meta: Meta | null | undefined): Aud
         ],
       };
     }
-    case "event.archived":
+    case "event.archived": {
+      const signedHash =
+        typeof m.signed_content_hash === "string" && m.signed_content_hash
+          ? m.signed_content_hash
+          : null;
+      const details = [
+        ...(m.fs_document_number
+          ? [{ label: "FS Document", value: String(m.fs_document_number) }]
+          : []),
+        ...(typeof m.signed_page_count === "number"
+          ? [{ label: "Signed pages", value: String(m.signed_page_count) }]
+          : []),
+        ...(signedHash
+          ? [{ label: "Signed pages hash (SHA-256)", value: signedHash }]
+          : []),
+      ];
       return {
         ...base,
         category: CAT.event,
@@ -117,8 +132,9 @@ export function auditLogView(action: string, meta: Meta | null | undefined): Aud
         icon: CircleMinus,
         tone: "neutral",
         summary: `Archived event with document ${m.fs_document_number ?? "—"}.`,
-        details: m.fs_document_number ? [{ label: "FS Document", value: String(m.fs_document_number) }] : empty(m),
+        details: details.length > 0 ? details : empty(m),
       };
+    }
 
     // ── Entries ────────────────────────────────────────────────────
     case "entry.receipt_parsed":
@@ -265,17 +281,24 @@ export function auditLogView(action: string, meta: Meta | null | undefined): Aud
       };
     case "report.approved": {
       const tx = m.polygon_tx_hash;
+      const contentHash =
+        typeof m.content_hash === "string" && m.content_hash ? m.content_hash : null;
       return {
         ...base,
         category: CAT.report,
         label: "Report approved",
         icon: CircleCheckBig,
         tone: "success",
-        summary: `Approved ${m.fs_document_number ?? "report"}${typeof tx === "string" && tx ? "" : " (not hash-anchored)"}.`,
+        summary: `Approved ${m.fs_document_number ?? "report"}${contentHash ? " · content hash recorded" : ""}.`,
         details: [
           { label: "FS Document", value: String(m.fs_document_number ?? "—") },
           { label: "Unresolved overspend", value: String(m.unresolved_overspend_count ?? 0) },
-          { label: "Blockchain anchor", value: typeof tx === "string" && tx ? `${tx.slice(0, 10)}…` : "None" },
+          ...(contentHash
+            ? [{ label: "Content hash (SHA-256)", value: contentHash }]
+            : []),
+          ...(typeof tx === "string" && tx
+            ? [{ label: "Polygon tx (optional)", value: tx }]
+            : []),
         ],
       };
     }

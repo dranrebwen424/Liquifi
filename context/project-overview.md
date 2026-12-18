@@ -12,7 +12,7 @@ All monetary values are in **PHP (₱)**, stored as `decimal(12,2)`.
 
 Department councils currently track event spending on paper — torn, faded, or lost receipts; manual arithmetic for running totals; physical liquidation reports assembled by hand. There is no single source of truth for what was spent, no audit trail for corrections, and no transparency for advisers until a report is physically handed to them.
 
-Liquifi digitizes the entire lifecycle: every entry is parsed or recorded digitally, every budget number updates immediately, every approval and void is attributed and timestamped, and every finalized report is tamper-evident (hash-anchored on Polygon) and permanently archived.
+Liquifi digitizes the entire lifecycle: every entry is parsed or recorded digitally, every budget number updates immediately, every approval and void is attributed and timestamped, and every finalized report records a local SHA-256 tamper-evidence baseline (with optional Polygon anchoring, dormant) and is permanently archived.
 
 ---
 
@@ -166,13 +166,14 @@ Sidebar (web) / Bottom nav (mobile) — icons, minimal:
   - **Approves** → resolves all overspend acknowledgments and marks the report `approved` (downloadable/printable); event stays locked through archiving.
   - **Rejects** (reason required, optional per-entry comments) → event unlocks; treasurer fixes issues and regenerates a **new report row** reusing the same `fs_document_number`.
 - Treasurer may also **cancel** a pending report themselves before the adviser acts (no reason required) — same regeneration behavior as rejection.
-- Approved reports are hash-anchored on Polygon for tamper-evidence.
+- Approved reports record a local SHA-256 integrity baseline (`content_hash` + sorted `content_entries` snapshot of `fs_document_number`, PDF bytes, and deducted entries) for tamper-evidence. Optional Polygon anchoring is dormant while its keys are unset. Reviewers see the verification status and can check an external PDF copy against the baseline.
 
 ### Archiving an Event
 
 - Treasurer uploads all pages of the physically signed report.
 - Gemini verifies: matching `fs_document_number`, signature-like marks in each signatory block, and matching page count (completeness check only — not a forgery/authenticity check).
 - All checks pass → event status becomes `archived` (terminal, fully read-only forever). No further entries, voids, edits, or report regeneration.
+- Archiving checks that the stored report PDF and current deducted entries still match the approved baseline (legacy rows without a baseline are allowed) and records `signed_content_hash` over the uploaded signed-page bytes in order.
 - The approved report remains downloadable/printable indefinitely.
 
 ---
@@ -206,7 +207,7 @@ All `Entry`, `Event`, `Report`, and file assets belong to `department_id`, not t
 - Financial Report generation with per-report signatories, PDF rendering, adviser approval, rejection/cancellation with regeneration
 - Signed-document upload with AI completeness verification
 - Event archiving (terminal, read-only)
-- Polygon hash-anchoring of approved reports
+- Local SHA-256 tamper-evidence baselines for approved reports and archived signed pages (optional Polygon anchoring, dormant)
 - Push notifications with 1-year retention
 - Full audit logging of every mutating action
 - Department-scoped realtime channels and RLS

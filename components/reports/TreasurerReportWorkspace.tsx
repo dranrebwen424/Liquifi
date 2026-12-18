@@ -4,6 +4,7 @@ import LottiePlayer from "@/components/LottiePlayer";
 import { CancelReportButton } from "@/components/reports/CancelReportButton";
 import { PrintReportButton } from "@/components/reports/PrintReportButton";
 import { ReportGenerationFlow } from "@/components/reports/ReportGenerationFlow";
+import { ReportIntegrityCheck } from "@/components/reports/ReportIntegrityCheck";
 import type { getEventDashboard } from "@/lib/queries/events";
 import type { ReportForDashboard } from "@/lib/queries/reports";
 import { getReportWorkspaceState } from "@/lib/report-workspace";
@@ -171,6 +172,12 @@ export function TreasurerReportWorkspace({ event, latestReport, entryComments }:
                   <Link href={`/treasurer/events/${event.id}`} className="mt-5 inline-flex min-h-11 items-center gap-2 text-xs text-text-inverse/80 underline underline-offset-4 hover:text-text-inverse">
                     Continue to Sign & Archive <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
                   </Link>
+                )}
+                {(workspace.state === "approved" || workspace.state === "archived") && (
+                  <ReportIntegrityCheck
+                    reportId={latestReport.id}
+                    className="mt-5 border-t border-text-inverse/15 pt-4"
+                  />
                 )}
               </>
             )}
